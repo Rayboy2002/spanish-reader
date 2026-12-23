@@ -1,0 +1,5 @@
+# LUTE v3 config used by lute_launcher.py and lute_setup.py.
+# DATAPATH is not set, so LUTE keeps using its standard data folder:
+#   ~/Library/Application Support/Lute3  (books, terms, lute.db, backups)
+ENV: prod
+DBNAME: lute.db

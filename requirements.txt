@@ -1,0 +1,7 @@
+# Offline Mexican-Spanish reader (LUTE v3 + MLX Gemma 4 + macOS Oxford). Python 3.14, Apple Silicon.
+lute3==3.10.3
+mlx==0.33.0
+mlx-lm==0.32.2
+fastapi==0.168.3
+uvicorn==0.58.0
+httpx==0.29.0

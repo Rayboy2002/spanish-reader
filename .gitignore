@@ -1,0 +1,17 @@
+.venv/
+__pycache__/
+.DS_Store
+.env*
+
+# Book text, dictionaries of notes, caches and training sets: local only
+/data/
+/adapters/
+/logs/
+*.epub
+*.sqlite*
+*.db
+
+# Benchmark and evaluation output
+/tests/*.json
+/tests/*.md
+/tests/eval_items/
