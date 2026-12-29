@@ -112,7 +112,7 @@ class SocketAudit(threading.Thread):
 
 async def sse(client: httpx.AsyncClient, url: str, stop_after: int | None = None) -> dict:
     t0 = time.perf_counter()
-    first, text, meta, n = None, "", {}, 0
+    first, text, meta, n, done = None, "", {}, 0, None       # done: the first complete answer, before any correction
     async with client.stream("GET", url) as r:
         buf = ""
         async for chunk in r.aiter_text():
@@ -127,12 +127,15 @@ async def sse(client: httpx.AsyncClient, url: str, stop_after: int | None = None
                     n += 1
                     if stop_after and n >= stop_after:
                         return {"text": text, "ttft_ms": (first - t0) * 1000, "aborted": True}
+                elif ev and ev.group(1) == "reset":    # withdrawn: it contradicted the dictionary
+                    text = ""
                 elif ev and ev.group(1) == "done":
-                    meta = data
+                    meta, done = data, done or (time.perf_counter() - t0) * 1000
                 elif ev and ev.group(1) == "error":
                     meta = {"error": data.get("message")}
     total = (time.perf_counter() - t0) * 1000
-    return {"text": text, "ttft_ms": ((first - t0) * 1000) if first else None, "total_ms": total, "meta": meta}
+    return {"text": text, "ttft_ms": ((first - t0) * 1000) if first else None, "total_ms": total, "meta": meta,
+            "done_ms": done or total}
 
 
 def q(**kw) -> str:
@@ -241,13 +244,13 @@ async def test_translation(c: httpx.AsyncClient) -> None:
     r = await sse(c, f"{BRIDGE}/api/translate?{q(text=EXCERPT)}")
     u = r["meta"].get("usage", {})
     words = len(r["text"].split())
-    R["translation"] = {"ttft_ms": r["ttft_ms"], "total_ms": r["total_ms"], "words": words,
+    R["translation"] = {"ttft_ms": r["ttft_ms"], "total_ms": r["done_ms"], "checked_ms": r["total_ms"], "words": words,
                         "completion_tokens": u.get("completion_tokens"),
-                        "tok_per_s": (u.get("completion_tokens") or 0) / max(0.001, (r["total_ms"] - r["ttft_ms"]) / 1000),
+                        "tok_per_s": (u.get("completion_tokens") or 0) / max(0.001, (r["done_ms"] - r["ttft_ms"]) / 1000),
                         "text": r["text"].strip(), "cached_after": None}
     again = await sse(c, f"{BRIDGE}/api/translate?{q(text=EXCERPT)}")
     R["translation"]["cached_after"] = again["total_ms"]
-    log(f"  ttft {r['ttft_ms']:.0f} ms, total {r['total_ms'] / 1000:.1f} s, "
+    log(f"  ttft {r['ttft_ms']:.0f} ms, complete {r['done_ms'] / 1000:.1f} s, hard words checked {r['total_ms'] / 1000:.1f} s, "
         f"{R['translation']['tok_per_s']:.1f} tok/s, repeat {again['total_ms']:.1f} ms (cache)")
     log("  " + r["text"].strip().replace("\n", "\n  "))
 
@@ -302,7 +305,7 @@ def start_stack(sandbox: bool) -> tuple[subprocess.Popen, float, list[str]]:
     if sandbox:
         cmd = ["sandbox-exec", "-p", SANDBOX, *cmd]
     t0 = time.time()
-    env = {**os.environ, "BRIDGE_ENGINE": "local"}      # the offline benchmark never uses the online engine
+    env = {**os.environ, "BRIDGE_ENGINE": "local", "BRIDGE_WEB": "off"}   # offline: no online model, no web dictionary
     p = subprocess.Popen(cmd, cwd=ROOT, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
     lines = []
     for line in p.stdout:

@@ -23,6 +23,16 @@ header { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; margin
 .gloss .meaning { font-size: 1.15em; font-weight: 650; }
 .gloss .note { margin-top: 4px; font-size: .9em; }
 .gloss.idle { display: none; }
+.support { display: inline-block; margin-top: 6px; font-size: .75em; color: var(--accent); }
+.support.warn { color: #b45309; }
+.gloss .checking, .translation .checking { color: var(--muted); }
+.translation .checking { margin-top: 6px; font-size: .75em; }
+.expr { background: var(--hit); border-left: 3px solid var(--hit-line); border-radius: 0 8px 8px 0; padding: 2px 10px 6px; margin-top: 8px; }
+.expr .label, .regional .label { margin-top: 6px; }
+.expr ul, .regional ul { margin: 0; padding-left: 18px; font-size: .9em; }
+.regional p { margin: 0; font-size: .9em; }
+.regional .label a, .links a { color: inherit; }
+.links { font-size: .8em; color: var(--muted); margin: 14px 0 0; }
 .skeleton { height: 14px; width: 60%; border-radius: 7px; background: linear-gradient(90deg, var(--line), var(--panel), var(--line));
             background-size: 200% 100%; animation: shimmer 1s linear infinite; }
 @keyframes shimmer { to { background-position: -200% 0; } }
@@ -50,6 +60,7 @@ button:disabled { opacity: .55; cursor: default; }
 .ox .semb, .ox .idmsec { display: block; margin: 3px 0 3px 4px; padding-left: 8px; border-left: 2px solid transparent; }
 .ox .semb.mx, .ox .idmsec.mx { background: var(--mx); border-left-color: var(--mx-line); border-radius: 0 6px 6px 0; }
 .ox .semb.hit, .ox .idmsec.hit { background: var(--hit); border-left-color: var(--hit-line); border-radius: 0 6px 6px 0; }
+.ox .chosen { background: var(--accent-bg); border-left: 2px solid var(--accent); border-radius: 0 6px 6px 0; }
 .ox .sn { font-weight: 700; color: var(--muted); margin-right: 2px; }
 .ox .trans { color: var(--accent); }
 .ox .lg, .ox .ind, .ox .co, .ox .gr { color: var(--muted); }
@@ -113,3 +124,41 @@ code { font-size: .85em; background: var(--panel); padding: 0 4px; border-radius
 ul.privacy, ul.snote { margin: 4px 0 8px; padding-left: 18px; }
 #choice { font-size: .95em; padding: 3px 6px; }
 .status a, .privacy a, .snote a { color: var(--accent); }
+
+/* writing help (/write) */
+.write { max-width: 46em; margin: 0 auto; }
+body.card.write { padding: 24px 16px 48px; }
+.write form .label { display: block; padding: 0; }
+.write legend.label { padding-top: 12px; }
+.write textarea { display: block; width: 100%; font: inherit; font-size: 1.05em; padding: 8px 10px; border-radius: 10px;
+                  border: 1px solid var(--line); background: var(--panel); color: var(--fg); resize: vertical;
+                  field-sizing: content; min-height: 3.6em; }
+.write textarea:focus-visible, .write button:focus-visible, .address input:focus-visible + span {
+                  outline: 2px solid var(--accent); outline-offset: 1px; }
+.address { border: 0; margin: 0; padding: 0; }
+.address label { display: inline-block; margin: 0 6px 4px 0; }
+.address input { position: absolute; opacity: 0; }
+.address span { display: inline-block; font-size: .85em; padding: 4px 11px; border-radius: 999px; cursor: pointer;
+                border: 1px solid var(--line); background: var(--panel); }
+.address input:checked + span { background: var(--accent-bg); border-color: var(--accent); }
+.write .actions { margin-top: 14px; }
+button.primary { font-size: .95em; font-weight: 600; padding: 6px 18px; background: var(--accent); color: var(--bg);
+                 border-color: var(--accent); }
+.review { margin-top: 18px; }
+.fixed, .say { position: relative; background: var(--panel); border-radius: 10px; padding: 10px 76px 10px 14px; }
+.say.main { background: var(--accent-bg); }
+.fixed > div[lang] { font-size: 1.1em; }
+.say .meaning { font-size: 1.1em; }
+.say.main .meaning { font-size: 1.25em; font-weight: 650; }
+.say .note { margin-top: 3px; font-size: .9em; color: var(--muted); }
+.copy { position: absolute; top: 9px; right: 10px; background: var(--bg); }
+.review del { color: var(--danger); text-decoration-thickness: 1px; }
+.review ins { color: var(--accent); font-weight: 650; text-decoration: none; }
+.fixes { margin: 8px -62px 0 0; padding-left: 18px; font-size: .9em; }
+.fixes li { margin: 3px 0; }
+.fixes .why, .whyline { color: var(--muted); }
+.whyline { font-size: .9em; margin: 10px 2px; }
+.ok { color: var(--accent); font-size: .9em; margin-top: 4px; }
+.review > .skeleton { margin: 14px 2px; }
+body.theme-dark .review del { color: #fca5a5; }
+@media (prefers-color-scheme: dark) { body:not(.theme-light) .review del { color: #fca5a5; } }

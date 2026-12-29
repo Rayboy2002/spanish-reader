@@ -126,7 +126,7 @@ def shutdown(code: int = 0) -> None:
         if p.poll() is None:
             try:
                 os.killpg(p.pid, signal.SIGTERM)
-            except ProcessLookupError:
+            except (ProcessLookupError, PermissionError):      # already gone (macOS: EPERM for a zombie)
                 pass
     deadline = time.time() + 8
     for name, p in reversed(procs):
@@ -137,7 +137,7 @@ def shutdown(code: int = 0) -> None:
     for name, p in procs:
         try:
             os.killpg(p.pid, signal.SIGKILL)      # also catches any grandchildren
-        except ProcessLookupError:
+        except (ProcessLookupError, PermissionError):      # already gone (macOS: EPERM for a zombie)
             pass
         try:
             p.wait(timeout=2)
@@ -207,8 +207,13 @@ def main() -> None:
                     if o.get("ok") else
                     f"  ! engine          online, but {o.get('reason')}: local Gemma answers until DeepSeek is reachable")
             else:
-                say("  ✓ engine          local (offline); switch on the card or at "
+                say("  ✓ engine          Gemma on this Mac; switch on the card or at "
                     f"http://127.0.0.1:{BRIDGE_PORT}/")
+            if res.get("web"):
+                say("  ✓ web dictionaries  on: rare words and names are looked up online, single words only "
+                    f"(off: http://127.0.0.1:{BRIDGE_PORT}/)")
+            if not res.get("expressions"):
+                say("  ! expression index missing: run .venv/bin/python tools/build_web_glossary.py once (needs internet)")
     except (RuntimeError, urllib.error.URLError, OSError) as e:
         say(f"ERROR: {e}")
         shutdown(1)

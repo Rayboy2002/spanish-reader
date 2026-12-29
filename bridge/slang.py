@@ -17,6 +17,7 @@ class SlangHit:
     en: str
     note: str
     reg: str
+    sure: bool = False                 # its context rule matched this sentence
 
     def prompt_line(self) -> str:
         reg = f" [{self.reg}]" if self.reg in ("vulgar", "derogatory", "rural") else ""
@@ -52,7 +53,7 @@ class Glossary:
 
         def add(key: str, e: dict) -> None:
             if key not in hits and self._ctx_ok(e, sentence):
-                hits[key] = SlangHit(key, e["en"], e.get("note", ""), e.get("reg", ""))
+                hits[key] = SlangHit(key, e["en"], e.get("note", ""), e.get("reg", ""), bool(e.get("ctx") and sentence))
 
         term_toks = fold_tokens(term)
         for cand in [" ".join(term_toks), *(" ".join(fold_tokens(l)) for l in lemmas)]:

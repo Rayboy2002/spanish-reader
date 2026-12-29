@@ -183,6 +183,27 @@
     "agüelo": {"en": "grandfather (rural for abuelo)", "reg": "rural", "alt": ["agüela", "agüelita"]},
     "lueguito": {"en": "right away (diminutive of luego)", "reg": "rural"},
     "cuantimás": {"en": "all the more (rural for cuanto más)", "reg": "rural", "alt": ["cuantimas"]},
-    "nadita": {"en": "nothing at all, not one bit", "reg": "rural"}
+    "nadita": {"en": "nothing at all, not one bit", "reg": "rural"},
+    "no le hace": {"en": "it doesn't matter, never mind", "reg": "informal"},
+    "ya estuvo": {"en": "that's enough; that's it, it's done", "reg": "informal"},
+    "ya ni la amuelas": {"en": "you've got some nerve, you've gone too far", "reg": "informal", "alt": ["ya ni la friegas", "ya ni la chingas", "ya ni amuelas"]},
+    "vaciado": {"en": "funny, hilarious", "note": "older Mexico City slang: ¡qué vaciado!", "reg": "informal", "alt": ["vaciada", "vaciados", "vaciadas"], "ctx": ["(qu[eé]|muy|bien|tan|es|era|eres|son|tipos?) vaciad"]},
+    "te vaciaste": {"en": "you outdid yourself; that was hilarious", "reg": "informal"},
+    "emparejarse": {"en": "to catch up, to get even, to get back on one's feet", "reg": "informal", "alt": ["emparejar"]},
+    "sobra quien": {"en": "there are plenty of people who", "alt": ["sobra quién", "sobraba quien", "sobraba quién"]},
+    "de por sí": {"en": "as it is, anyway", "reg": "informal"},
+    "en una de esas": {"en": "who knows, maybe; one of these days", "reg": "informal"},
+    "hasta eso": {"en": "actually, to be fair", "reg": "informal"},
+    "madral": {"en": "a hell of a lot", "reg": "vulgar"},
+    "újule": {"en": "wow, uh-oh, good grief", "reg": "informal", "alt": ["ujule", "újules"]},
+    "entrarle": {"en": "to join in, to have a go; to dig in (food)", "reg": "informal", "alt": ["éntrale", "éntrenle", "éntrenle"]},
+    "atorarle": {"en": "to go for it, to tackle it", "reg": "informal", "alt": ["atórale", "atórenle"]},
+    "pícale": {"en": "hurry up!", "reg": "informal", "alt": ["píquenle", "píquele"]},
+    "petatearse": {"en": "to die, to croak", "note": "from petate, the sleeping mat the dead were wrapped in", "reg": "informal"},
+    "ceja": {"en": "brow, crest (of a hill); strip of woodland", "ctx": ["cejas? (de|del) (un |el |la |los |las )?(cerro|monte|loma|sierra|barranc|lomer|montana|llano|bosque)"]},
+    "canelas": {"en": "hot cinnamon tea, usually laced with alcohol", "alt": ["canela", "canelita", "canelitas"], "ctx": ["(pasaron|tom|beb|trag|sirv|servi|ech|inv)\\w* .{0,20}canel"]},
+    "se le pasó la mano": {"en": "to go too far, to overdo it", "reg": "informal", "alt": ["se te pasó la mano", "se me pasó la mano", "se les pasó la mano", "se le fue la mano", "se te fue la mano", "se me fue la mano"]},
+    "ni creas": {"en": "don't you believe it, no way", "reg": "informal", "alt": ["ni crea", "ni lo creas", "ni lo crea"]},
+    "peonaje": {"en": "peonage: farmworkers tied to a hacienda by debt"}
   }
 }

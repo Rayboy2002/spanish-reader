@@ -1,4 +1,4 @@
-"""Server-rendered HTML for the lookup card and the translation pane.
+"""Server-rendered HTML for the lookup card, the translation pane, the writing page and the settings.
 
 The Oxford entry (and any cached gloss) is in the first response, so it paints
 immediately; card.js then streams whatever is not cached yet.
@@ -7,12 +7,13 @@ from __future__ import annotations
 
 import html
 import re
-from urllib.parse import urlencode
+from urllib.parse import quote, urlencode
 
-from .oxford import Lookup
+from . import web
+from .evidence import Evidence, PassageEvidence, split_choice
 from .slang import SlangHit
 
-_STATIC_VER = "5"
+_STATIC_VER = "10"
 
 
 def _e(s: str) -> str:
@@ -66,6 +67,69 @@ def _notes_html(notes, book: str) -> str:
     return f'<section class="booknote"><div class="label">{title}</div><ul>{items}</ul></section>'
 
 
+def _expressions_html(hits, part: bool) -> str:
+    """The fixed expression the click belongs to: the first thing to read when there is one."""
+    if not hits:
+        return ""
+    items = "".join(
+        f'<li><b>{_e(h.found)}</b>'
+        f'{f" <span class=snote>({_e(h.phrase)})</span>" if h.phrase.lower() != h.found.lower() else ""}'
+        f' — {_e(h.en)} <span class="snote">{_e(h.labels + " · " if h.labels else "")}{_e(h.source)}</span></li>' for h in hits)
+    return (f'<section class="expr"><div class="label">{"Part of an expression" if part else "Expression"}</div>'
+            f'<ul>{items}</ul></section>')
+
+
+def _regional_html(ev: Evidence) -> str:
+    out = ""
+    if ev.regional:
+        items = "".join(f'<li><b>{_e(w)}</b> — {_e(web.sense_line(s))}</li>' for w, s in ev.regional)
+        href = "https://www.asale.org/damer/" + quote(ev.regional[0][0])
+        out += (f'<section class="regional"><div class="label"><a href="{_e(href)}" target="_blank" '
+                f'rel="noopener noreferrer">Diccionario de americanismos ↗</a></div><ul lang="es">{items}</ul></section>')
+    if ev.words:
+        items = "".join(f'<li><b>{_e(w.word)}</b> — {_e(w.en)}'
+                        f'{f" <span class=snote>{_e(w.labels[:60])}</span>" if w.labels else ""}</li>' for w in ev.words)
+        out += f'<section class="regional"><div class="label">Wiktionary</div><ul>{items}</ul></section>'
+    if ev.wiki:
+        title = ev.wiki.split(":")[0]
+        href = "https://es.wikipedia.org/wiki/" + quote(title.replace(" ", "_"))
+        out += (f'<section class="regional"><div class="label"><a href="{_e(href)}" target="_blank" '
+                f'rel="noopener noreferrer">Wikipedia ↗</a></div><p lang="es">{_e(ev.wiki)}</p></section>')
+    return out
+
+
+def evidence_html(ev: Evidence, book: str) -> str:
+    """Everything between the gloss and the Oxford entry (also sent on its own when web evidence arrives late)."""
+    return (_expressions_html(ev.phrases, len(ev.lk.term.split()) == 1) + _notes_html(ev.notes, book) +
+            _slang_html(ev.slang) + _regional_html(ev))
+
+
+def support_html(support: dict | None) -> str:
+    """Where the gloss is backed up; the same wording as supportChip() in card.js."""
+    if not support or support["status"] == "name":
+        return ""
+    label = support["label"]
+    text, cls, tip = {
+        "ok": (f"✓ {label}", "ok", f"The meaning above agrees with {label}."),
+        "note": (f"from {label}", "ok", f"Based on {label}."),
+        "conflict": ("≠ dictionary: compare below", "warn", "Gemma's reading of the sentence differs from the dictionary entry below."),
+        "none": ("AI guess: not in the dictionaries", "warn", "No dictionary has this; Gemma worked it out from the sentence."),
+    }[support["status"]]
+    return f'<span class="support {cls}" title="{_e(tip)}">{_e(text)}</span>'
+
+
+def _links_html(ev: Evidence) -> str:
+    """Dictionaries for the reader to open: they only serve people, not programs."""
+    t = ev.regional[0][0] if ev.regional else (ev.lk.entries[0].headword if ev.lk.entries else ev.lk.term)
+    if len(ev.lk.term.split()) > 1:
+        t = ev.lk.term
+    q = quote(t.strip().lower())
+    sites = (("Español de México (DEM)", f"https://dem.colmex.mx/ver/{q}"), ("RAE", f"https://dle.rae.es/{q}"),
+             ("Wiktionary", f"https://en.wiktionary.org/wiki/{quote(t.strip().replace(' ', '_'))}#Spanish"))
+    return ('<p class="links">Look it up: ' + " · ".join(
+        f'<a href="{_e(u)}" target="_blank" rel="noopener noreferrer">{_e(n)} ↗</a>' for n, u in sites) + "</p>")
+
+
 def engine_chip(engine: dict | None) -> str:
     """Model menu showing which model answers: local Gemma or an online model (card.js saves a change
     and reloads). Dot: grey = local, green = online model answers, amber = online model selected but
@@ -84,8 +148,8 @@ def engine_chip(engine: dict | None) -> str:
             via = '<span class="via">→ Gemma</span>'
     else:
         cls = "off"
-        title = ("Gemma on this Mac answers (offline). Picking an online model sends the word, its sentence "
-                 "and the neighbouring sentences to that model's provider.")
+        title = ("Gemma on this Mac answers. Picking an online model sends what you look up (with its "
+                 "sentence and the neighbouring ones) or write to that model's provider.")
     if engine.get("forced"):
         title += " (Fixed by BRIDGE_ENGINE.)"
     dis = " disabled" if engine.get("forced") else ""
@@ -98,9 +162,9 @@ def engine_chip(engine: dict | None) -> str:
             f'<select id="engine-sel" aria-label="AI model"{dis}>{opts}</select>{via}</label>')
 
 
-def card(lk: Lookup, params: dict, slang: list[SlangHit], cached_gloss: str | None,
-         stream_gloss: bool, timings: dict, oxford_html: str, notes=(), name: bool = False,
-         engine: dict | None = None) -> str:
+def card(ev: Evidence, params: dict, cached_gloss: str | None, stream_gloss: bool, timings: dict,
+         oxford_html: str, engine: dict | None = None) -> str:
+    lk, name = ev.lk, ev.name
     q = urlencode({k: v for k, v in params.items() if v})
     term = lk.term
     lemma = ""
@@ -111,8 +175,12 @@ def card(lk: Lookup, params: dict, slang: list[SlangHit], cached_gloss: str | No
     if name:
         lemma += '<span class="namebadge" title="Capitalized mid-sentence: probably a name">name</span>'
 
+    chosen = ""
     if cached_gloss:
-        gloss = f'<section id="gloss" class="gloss done cached">{gloss_html(cached_gloss)}</section>'
+        n, text = split_choice(cached_gloss)
+        chosen = ev.sense_id(n)
+        gloss = (f'<section id="gloss" class="gloss done cached">{gloss_html(text)}'
+                 f'{support_html(ev.verdict(text, n).public())}</section>')
         meta = '<span id="meta" class="meta">⚡ cached</span>'
     elif stream_gloss:
         gloss = (f'<section id="gloss" class="gloss pending" data-stream="/api/gloss?{_e(q)}">'
@@ -138,19 +206,19 @@ def card(lk: Lookup, params: dict, slang: list[SlangHit], cached_gloss: str | No
 
     oxford_body = oxford_html
     if not oxford_body:
-        oxford_body = '<p class="empty">No Oxford entry. The explanation above comes from the model and the slang glossary.</p>'
+        oxford_body = '<p class="empty">No Oxford entry.</p>'
 
     return (_head(term) + _body("lookup", params) +
             f'<header><span class="term">{_e(term)}</span>{lemma}{badge}</header>'
             f'{sent_html}{gloss}{actions}'
             '<section id="deep" class="deep" hidden></section>'
-            f'{_notes_html(notes, params.get("book", ""))}'
-            f'{_slang_html(slang)}'
-            f'<section class="oxford ox"><div class="label">Oxford Spanish–English</div>{oxford_body}</section>'
+            f'<div id="evidence">{evidence_html(ev, params.get("book", ""))}</div>'
+            f'<section class="oxford ox" data-sense="{_e(chosen)}"><div class="label">Oxford Spanish–English</div>{oxford_body}</section>'
+            f'{_links_html(ev) if term else ""}'
             f'<script src="/static/card.js?v={_STATIC_VER}"></script></body></html>')
 
 
-def translate_page(text: str, params: dict, cached: str | None, notes=(), engine: dict | None = None) -> str:
+def translate_page(text: str, params: dict, cached: str | None, ev: PassageEvidence, engine: dict | None = None) -> str:
     q = urlencode({k: v for k, v in params.items() if v})
     if cached:
         body = f'<section id="translation" class="translation done cached">{_e(cached)}</section>'
@@ -163,8 +231,32 @@ def translate_page(text: str, params: dict, cached: str | None, notes=(), engine
             f'<header><span class="term">Translation</span>{engine_chip(engine)}{meta}</header>'
             f'{body}'
             f'<details class="source" open><summary>Spanish</summary><p>{_e(text)}</p></details>'
-            f'{_notes_html(notes, params.get("book", ""))}'
+            f'{_expressions_html(ev.phrases, False)}{_notes_html(ev.notes, params.get("book", ""))}'
             f'<script src="/static/card.js?v={_STATIC_VER}"></script></body></html>')
+
+
+def write_page(params: dict, engine: dict | None = None) -> str:
+    """Writing help: a Spanish draft + the intended meaning -> corrections and the Mexican way to say it."""
+    choices = (("", "Same as I wrote"), ("tu", "tú · friend"), ("usted", "usted · respectful"))
+    radios = "".join(f'<label><input type="radio" name="address" value="{v}"{"" if v else " checked"}>'
+                     f'<span>{t}</span></label>' for v, t in choices)
+    return (_head("Say it in Mexican Spanish") + _body("write", params) +
+            '<header><span class="term">Say it in Mexican Spanish</span>'
+            '<a class="src" href="/">Settings</a></header>'
+            '<form id="write" autocomplete="off">'
+            '<label class="label" for="draft">Your sentence in Spanish</label>'
+            '<textarea id="draft" lang="es-MX" spellcheck="true" rows="2" maxlength="1200" autofocus '
+            'placeholder="Quiero preguntar si…"></textarea>'
+            '<label class="label" for="meaning">What you are trying to say, and to whom</label>'
+            '<textarea id="meaning" lang="en" rows="2" maxlength="800" '
+            'placeholder="In English. For example: I want to ask my teacher if…"></textarea>'
+            f'<fieldset class="address"><legend class="label">Talk to them as</legend>{radios}</fieldset>'
+            f'<div class="actions"><button id="go" class="primary" type="submit">Check it</button>'
+            f'{engine_chip(engine)}<span id="meta" class="meta"></span></div>'
+            '</form>'
+            '<section id="review" class="review" aria-live="polite" hidden></section>'
+            f'<script src="/static/card.js?v={_STATIC_VER}"></script>'
+            f'<script src="/static/write.js?v={_STATIC_VER}"></script></body></html>')
 
 
 def status_page(info: dict, sp: dict) -> str:
@@ -173,7 +265,7 @@ def status_page(info: dict, sp: dict) -> str:
     current = st["model"] if st["engine"] == "online" else "local"
     provs = sp["providers"]
     groups = ['<optgroup label="On this Mac"><option value="local"'
-              f'{" selected" if current == "local" else ""}>Gemma 4 · local (offline, default)</option></optgroup>']
+              f'{" selected" if current == "local" else ""}>Gemma 4 · on this Mac (default)</option></optgroup>']
     for pid, pv in provs.items():
         keyed = bool(pv.get("key"))
         opts = "".join(
@@ -183,7 +275,8 @@ def status_page(info: dict, sp: dict) -> str:
         groups.append(f'<optgroup label="{_e(pv["label"])}{"" if keyed else " (no key)"}">{opts}</optgroup>')
     dis = " disabled" if st.get("forced_engine") else ""
     effort_names = {"none": "off / lowest", "low": "low", "high": "high"}
-    tasks = {"gloss": "Word gloss", "translate": "Translation (t / Shift+T)", "deep": "Deep explain"}
+    tasks = {"gloss": "Word gloss", "translate": "Translation (t / Shift+T)", "deep": "Deep explain",
+             "compose": "Writing help"}
     effort_rows = "".join(
         f'<tr><th>{label}</th><td><select name="effort.{k}">' +
         "".join(f'<option value="{e}"{" selected" if st["effort"].get(k) == e else ""}>{effort_names.get(e, e)}'
@@ -206,9 +299,18 @@ def status_page(info: dict, sp: dict) -> str:
             '<div class="label">AI model</div>'
             f'<select name="choice" id="choice"{dis}>{"".join(groups)}</select>'
             '<p id="model-info" class="snote"></p>' + forced +
-            '<p class="privacy">Gemma runs on this Mac: nothing leaves the machine. An online model gets the '
+            '<div class="label">Web dictionaries</div>'
+            '<select name="web">'
+            f'<option value="on"{" selected" if st.get("web") else ""}>On: look up rare words and names online</option>'
+            f'<option value="off"{"" if st.get("web") else " selected"}>Off: nothing is looked up online</option></select>'
+            '<p id="web-info" class="snote"></p>'
+            '<p class="privacy">When a page opens, its rare words are looked up one by one in the '
+            'Diccionario de americanismos (asale.org) and its public names in Spanish Wikipedia, and the answers are '
+            'kept on this Mac. Only the single word or name is sent, never a sentence, the book or your identity. '
+            'This works with every AI model above, Gemma included.</p>'
+            '<p class="privacy">Gemma itself runs on this Mac: with web dictionaries off, nothing leaves the machine. An online model gets the '
             'clicked word, its sentence, the neighbouring sentences, the book title and the dictionary / '
-            'glossary evidence, sent by the bridge to:</p>'
+            'glossary evidence, or what you type on the writing page, sent by the bridge to:</p>'
             f'<ul class="privacy">{where}</ul>'
             '<p class="privacy">If the online model cannot answer (no internet, no key, rate limit, no credit) '
             'local Gemma answers instead. The Oxford entry, the slang glossary and cached answers work offline.</p>'
@@ -231,6 +333,6 @@ def status_page(info: dict, sp: dict) -> str:
             f'<ul class="snote">{keyhelp}</ul></section>'
             '<div class="label">Bridge</div>'
             f'<table>{rows}</table>'
-            f'<p><a href="{_e(demo)}">Try a lookup</a> · <a href="/stats">stats</a> · '
+            f'<p><a href="/write">Writing help</a> · <a href="{_e(demo)}">Try a lookup</a> · <a href="/stats">stats</a> · '
             '<a href="/api/settings">settings JSON</a></p>'
             f'<script src="/static/settings.js?v={_STATIC_VER}"></script></body></html>')

@@ -140,6 +140,26 @@ def records(d: Dictionary, term: str, method: int = EXACT, limit: int = 24,
     return out
 
 
+def headwords(d: Dictionary, term: str, limit: int = 24) -> list[str]:
+    """Headwords of the records matching `term`, without copying the entries (0.05-1 ms)."""
+    if not term or not PRIVATE_API:
+        return []
+    out: list[str] = []
+    with _LOCK:
+        s = _cfstr(term)
+        try:
+            arr = DCSCopyRecordsForSearchString(d.ref, s, EXACT, limit)
+        finally:
+            CFRelease(s)
+        if arr:
+            try:
+                for i in range(CFArrayGetCount(arr)):
+                    out.append(_pystr(DCSRecordGetHeadword(CFArrayGetValueAtIndex(arr, i))) or "")
+            finally:
+                CFRelease(arr)
+    return [h for h in out if h]
+
+
 def text_definition(term: str, d: Dictionary | None = None) -> str | None:
     """Public API: first plain-text definition across active dictionaries (or `d`)."""
     if not term:

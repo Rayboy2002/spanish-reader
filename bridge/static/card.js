@@ -1,5 +1,6 @@
 "use strict";
-/* Lookup card + translation pane: streams SSE from the bridge and renders it. */
+/* Lookup card + translation pane: streams SSE from the bridge and renders it.
+   Also loaded by the /write page (write.js), which uses window.Bridge and the model menu. */
 (() => {
   const $ = (s) => document.querySelector(s);
   const ESC = { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" };
@@ -10,6 +11,19 @@
     if (!lines.length) return;
     el.innerHTML = `<div class="meaning">${esc(lines[0])}</div>` +
       lines.slice(1).map((l) => `<div class="note">${esc(l.replace(/^[·•\-*]\s*/, ""))}</div>`).join("");
+  }
+
+  // Where the dictionaries stand on the gloss; the same wording as support_html() in pages.py.
+  function supportChip(s) {
+    if (!s || s.status === "name") return "";
+    const [text, cls, tip] = {
+      ok: [`✓ ${s.label}`, "ok", `The meaning above agrees with ${s.label}.`],
+      note: [`from ${s.label}`, "ok", `Based on ${s.label}.`],
+      conflict: ["≠ dictionary: compare below", "warn", "Gemma's reading of the sentence differs from the dictionary entry below."],
+      none: ["AI guess: not in the dictionaries", "warn", "No dictionary has this; Gemma worked it out from the sentence."],
+      words: [`corrected: ${s.label}`, "ok", "The first translation missed this meaning, so it was made again with it."],
+    }[s.status] || ["", "", ""];
+    return text ? `<span class="support ${cls}" title="${esc(tip)}">${esc(text)}</span>` : "";
   }
 
   function renderMarkdown(el, text) {
@@ -47,40 +61,78 @@
     }
   }
 
+  // Reads a server-sent event stream and calls onEvent(name, data); an "error" event throws.
+  async function sse(url, opts, onEvent) {
+    const res = await fetch(url, { cache: "no-store", ...opts });
+    if (!res.ok || !res.body) throw new Error(`HTTP ${res.status}`);
+    const reader = res.body.getReader();
+    const dec = new TextDecoder();
+    let buf = "";
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buf += dec.decode(value, { stream: true });
+      let i;
+      while ((i = buf.indexOf("\n\n")) >= 0) {
+        const block = buf.slice(0, i);
+        buf = buf.slice(i + 2);
+        const ev = (/^event: (.*)$/m.exec(block) || [])[1] || "message";
+        const data = JSON.parse((/^data: (.*)$/m.exec(block) || [])[1] || "{}");
+        if (ev === "error") throw new Error(data.message || "generation failed");
+        onEvent(ev, data);
+      }
+    }
+  }
+
+  // Mark the dictionary sense the gloss is based on.
+  function markSense(id) {
+    document.querySelectorAll(".ox .chosen").forEach((e) => e.classList.remove("chosen"));
+    if (!id) return;
+    const hits = Array.from(document.querySelectorAll(".oxford [id]")).filter((e) => e.id === id);
+    hits.forEach((e) => { e.classList.add("chosen"); const d = e.closest("details"); if (d) d.open = true; });
+  }
+
   async function stream(url, el, render) {
     let text = "", raf = 0;
     const paint = () => { raf = 0; render(el, text); };
-    el.classList.add("pending");
-    try {
-      const res = await fetch(url, { cache: "no-store" });
-      if (!res.ok || !res.body) throw new Error(`HTTP ${res.status}`);
-      const reader = res.body.getReader();
-      const dec = new TextDecoder();
-      let buf = "";
-      for (;;) {
-        const { value, done } = await reader.read();
-        if (done) break;
-        buf += dec.decode(value, { stream: true });
-        let i;
-        while ((i = buf.indexOf("\n\n")) >= 0) {
-          const block = buf.slice(0, i);
-          buf = buf.slice(i + 2);
-          const ev = (/^event: (.*)$/m.exec(block) || [])[1] || "message";
-          const data = JSON.parse((/^data: (.*)$/m.exec(block) || [])[1] || "{}");
-          if (ev === "token") {
-            text += data.t;
-            if (!raf) raf = requestAnimationFrame(paint);
-          } else if (ev === "done") {
-            showMeta(data);
-          } else if (ev === "error") {
-            throw new Error(data.message || "generation failed");
-          }
-        }
-      }
-      if (raf) cancelAnimationFrame(raf);
+    const finish = (support) => {
+      if (raf) { cancelAnimationFrame(raf); raf = 0; }
       render(el, text);
+      if (support) el.insertAdjacentHTML("beforeend", support);
       el.classList.remove("pending");
       el.classList.add("done");
+    };
+    el.classList.add("pending");
+    try {
+      await sse(url, {}, (ev, data) => {
+        if (ev === "token") {
+          text += data.t;
+          if (!raf) raf = requestAnimationFrame(paint);
+        } else if (ev === "reset") {          // it contradicted the dictionary, or a web dictionary knows more
+          if (raf) { cancelAnimationFrame(raf); raf = 0; }
+          text = "";
+          el.classList.replace("done", "pending");
+          if (data.why === "web" || data.why === "words") {      // the first answer stays readable until the new one starts
+            el.querySelectorAll(".checking").forEach((e) => e.remove());
+            if (data.why === "web") el.insertAdjacentHTML("beforeend", '<div class="note checking">found online, answering again…</div>');
+          } else {
+            el.innerHTML = '<div class="skeleton"></div><div class="note checking">checking the dictionary…</div>';
+          }
+        } else if (ev === "status") {         // the answer stands; a web dictionary may still improve it
+          const old = el.querySelector(".checking");
+          if (old) old.remove();
+          if (data.text) el.insertAdjacentHTML("beforeend", `<div class="note checking">${esc(data.text)}</div>`);
+        } else if (ev === "choice") {
+          markSense(data.sense);
+        } else if (ev === "evidence") {       // a web dictionary answered after the card was drawn
+          const box = $("#evidence");
+          if (box) box.innerHTML = data.html;
+        } else if (ev === "done") {
+          showMeta(data);
+          finish(supportChip(data.support));
+        }
+      });
+      if (!el.classList.contains("done")) finish("");
     } catch (e) {
       el.classList.remove("pending");
       el.classList.add("error");
@@ -91,6 +143,8 @@
   }
 
   // ---- lookup card
+  const ox = $(".oxford");
+  if (ox && ox.dataset.sense) markSense(ox.dataset.sense);
   const gloss = $("#gloss");
   if (gloss && gloss.dataset.stream) stream(gloss.dataset.stream, gloss, renderGloss);
 
@@ -143,4 +197,6 @@
   // ---- translation pane
   const tr = $("#translation");
   if (tr && tr.dataset.stream) stream(tr.dataset.stream, tr, renderPlain);
+
+  window.Bridge = { $, esc, sse, showMeta };
 })();

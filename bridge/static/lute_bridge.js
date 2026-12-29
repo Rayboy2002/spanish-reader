@@ -175,5 +175,22 @@
   document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") warm(); });
   setInterval(() => { if (document.visibilityState === "visible") warm(); }, 4 * 60 * 1000);
 
-  window.__spanishBridge = { readingContext, sentenceText, version: 2 };
+  // 8) Tell the bridge which page is open (it stays on this Mac), so its dictionary entries are read ahead and rare
+  //    words can be looked up before they are clicked. LUTE swaps #thetext when the page is turned.
+  let sent = "", timer = 0;
+  function preparePage() {
+    const text = Array.from(document.querySelectorAll(TEXT)).map(spanText).join("").replace(/¶/g, "\n").trim();
+    if (!text || text === sent || document.visibilityState !== "visible") return;
+    sent = text;
+    try {
+      navigator.sendBeacon(`${BRIDGE}/api/prepare`, JSON.stringify({ text: text.slice(0, 20000), book: bookTitle().slice(0, 120) }));
+    } catch (e) { /* the bridge is down: clicks still work */ }
+  }
+  const later = () => { clearTimeout(timer); timer = setTimeout(preparePage, 700); };
+  later();
+  document.addEventListener("visibilitychange", later);
+  new MutationObserver((ms) => { if (ms.some((m) => m.addedNodes.length && (m.target.id === "thetext" || m.target.closest?.("#thetext")
+    || document.querySelector("#thetext")))) later(); }).observe(document.body, { childList: true, subtree: true });
+
+  window.__spanishBridge = { readingContext, sentenceText, preparePage, version: 3 };
 })();

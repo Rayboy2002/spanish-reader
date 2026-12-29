@@ -11,6 +11,9 @@ Engines (all speak the OpenAI chat-completions SSE protocol):
   within a deadline, HTTP 401/402/403/404/429/5xx, empty answer) is answered by the local
   model instead. That result is cached under the local key, so the next click tries the online
   model again, unless a circuit breaker (online.Health, per provider and per model) holds it off.
+- A caller may pass check(text): when it objects to the local model's finished answer (bridge/verify.py: it
+  contradicts the dictionary), the listeners get a "reset" event and the model answers once more with the
+  objection in the question. Only the final answer is cached.
 - When the last listener disconnects, long jobs (translate/deep) are cancelled: closing
   the upstream stream makes mlx_lm.server stop generating (its stream loop calls
   ctx.stop() on a broken pipe). Short glosses run to completion and get cached.
@@ -22,8 +25,8 @@ import json
 import logging
 import time
 from collections import Counter
-from dataclasses import dataclass, field
-from typing import AsyncIterator
+from dataclasses import dataclass, field, replace
+from typing import AsyncIterator, Callable
 
 import httpx
 
@@ -73,12 +76,22 @@ class Route:
         return (m.label if m else self.model) + ("" if self.effort == "none" else f" · thinking {self.effort}")
 
 
+RESET = "\x00reset"              # in Job.chunks: drop everything before it
+
+
+@dataclass
+class Retry:
+    messages: list[dict]                          # ask again with these
+    accept: Callable[[str], str]                  # second answer -> text to show (it may be replaced)
+
+
 @dataclass
 class Req:
     messages: list[dict]
     max_tokens: int
     temperature: float
     stop: list[str] | None
+    check: Callable[[str], Retry | None] | None = None
 
 
 @dataclass
@@ -102,6 +115,12 @@ class Job:
     cost: float = 0.0
     task: asyncio.Task | None = None
     cond: asyncio.Condition = field(default_factory=asyncio.Condition)
+
+    def text(self) -> str:
+        parts = self.chunks
+        if RESET in parts:
+            parts = parts[len(parts) - parts[::-1].index(RESET):]
+        return "".join(parts)
 
     def meta(self) -> dict:
         r = self.used or self.route
@@ -157,8 +176,10 @@ class LLM:
                      temperature: float = 0.2, cancel_when_orphaned: bool = True,
                      stop: list[str] | None = None, route: Route | None = None,
                      fallback: tuple[Route, str] | None = None,
-                     note: str = "") -> AsyncIterator[tuple[str, object]]:
-        """Yields ("token", str) events and finally ("done", meta) or ("error", msg).
+                     note: str = "", check: Callable[[str], Retry | None] | None = None,
+                     ) -> AsyncIterator[tuple[str, object]]:
+        """Yields ("token", str) events, ("reset", {}) when the text so far is withdrawn (see check), and
+        finally ("done", meta) or ("error", msg).
         route: engine to ask (default local); fallback: (local route, its cache key) used when an
         online route fails before its first token; note: why an online request was routed locally."""
         route = route or self.local
@@ -177,7 +198,7 @@ class LLM:
         if job is None:
             job = Job(kind, key, route, cancel_when_orphaned, fallback=fallback, note=note)
             self.inflight[(kind, key)] = job
-            job.task = asyncio.create_task(self._run(job, Req(messages, max_tokens, temperature, stop)))
+            job.task = asyncio.create_task(self._run(job, Req(messages, max_tokens, temperature, stop, check)))
             self.stats["upstream_calls"] += 1
         else:
             self.stats["dedup_joins"] += 1
@@ -191,7 +212,7 @@ class LLM:
                         await job.cond.wait()
                     new, i, finished = job.chunks[i:], len(job.chunks), job.done
                 for c in new:
-                    yield "token", c
+                    yield ("reset", {}) if c == RESET else ("token", c)
                 if finished and i >= len(job.chunks):
                     break
             if job.error:
@@ -209,6 +230,8 @@ class LLM:
         async for ev, data in self.stream(kind, key, messages, **kw):
             if ev == "token":
                 parts.append(data)
+            elif ev == "reset":
+                parts.clear()
             elif ev == "done":
                 meta = data
             elif ev == "error":
@@ -282,7 +305,9 @@ class LLM:
                 log.info("online %s failed (%s); the local model answers", job.kind, e.reason)
                 job.usage, job.cost = {}, 0.0
                 await self._generate(job, fb_route, req)
-            text = "".join(job.chunks).strip()
+            if req.check and not (job.used or job.route).online:
+                await self._recheck(job, req)
+            text = job.text().strip()
             job.t_end = time.perf_counter()
             if text:
                 self.store.put(job.kind, cache_key, text, job.meta())
@@ -306,6 +331,20 @@ class LLM:
             async with job.cond:
                 job.done = True
                 job.cond.notify_all()
+
+    async def _recheck(self, job: Job, req: Req) -> None:
+        """Let the caller object to the answer; then ask once more and keep what it accepts."""
+        retry = req.check(job.text())
+        if not retry:
+            return
+        self.stats["rechecks"] += 1
+        await self._push(job, RESET)
+        await self._generate(job, job.used or job.route, replace(req, messages=retry.messages, check=None))
+        second = job.text()
+        final = retry.accept(second)
+        if final.strip() != second.strip():
+            await self._push(job, RESET)
+            await self._push(job, final)
 
     async def _generate(self, job: Job, route: Route, req: Req) -> None:
         job.used = route

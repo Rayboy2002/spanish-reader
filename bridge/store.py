@@ -1,5 +1,6 @@
 """SQLite cache for glosses, translations and deep explanations (WAL, ~0 ms reads), plus a
-per-day ledger of online (DeepSeek / Google / OpenRouter) usage and cost."""
+per-day ledger of online (DeepSeek / Google / OpenRouter) usage and cost, and the answers of the web
+dictionaries (bridge/web.py)."""
 from __future__ import annotations
 
 import hashlib
@@ -51,6 +52,25 @@ class Store:
                 miss INTEGER NOT NULL DEFAULT 0, output INTEGER NOT NULL DEFAULT 0,
                 reasoning INTEGER NOT NULL DEFAULT 0, usd REAL NOT NULL DEFAULT 0,
                 PRIMARY KEY(day, model, kind))""")
+
+            self._db.execute("""CREATE TABLE IF NOT EXISTS web(
+                source TEXT NOT NULL, key TEXT NOT NULL, data TEXT NOT NULL, fetched REAL NOT NULL,
+                PRIMARY KEY(source, key))""")
+
+    def get_web(self, source: str, key: str) -> tuple[dict, float] | None:
+        """(answer, time) of a web dictionary; {} = it has no such word; None = never asked."""
+        with self._lock:
+            row = self._db.execute("SELECT data, fetched FROM web WHERE source=? AND key=?", (source, key)).fetchone()
+        return (json.loads(row[0]), row[1]) if row else None
+
+    def put_web(self, source: str, key: str, data: dict) -> None:
+        with self._lock:
+            self._db.execute("INSERT OR REPLACE INTO web(source, key, data, fetched) VALUES(?,?,?,?)",
+                             (source, key, json.dumps(data, ensure_ascii=False), time.time()))
+
+    def web_counts(self) -> dict[str, int]:
+        with self._lock:
+            return dict(self._db.execute("SELECT source, COUNT(*) FROM web GROUP BY source"))
 
     def get(self, kind: str, key: str) -> str | None:
         with self._lock:

@@ -3,8 +3,10 @@
   engine  "local"  = Gemma 4 on this Mac (default; offline, nothing leaves the machine)
           "online" = the online model below whenever it is reachable, local Gemma otherwise
   model   a key of online.MODELS (DeepSeek, Google or OpenRouter); kept when switching to local
-  effort  per task (gloss / translate / deep): "none" (thinking off, or the model's lowest level),
+  effort  per task (gloss / translate / deep / compose): "none" (thinking off, or the model's lowest level),
           "low" or "high"
+  web     true = rare words and names are also looked up in web dictionaries (bridge/web.py), whatever the engine;
+          false = nothing is looked up online. BRIDGE_WEB=off overrides (tests/bench.py uses it)
   google_billing  "free" | "paid": whether the Gemini key's Google project has billing (cost estimates;
           set to "paid" automatically when a paid-only Gemini model answers)
 
@@ -22,11 +24,12 @@ from pathlib import Path
 
 from . import online
 
-KINDS = ("gloss", "translate", "deep")
+KINDS = ("gloss", "translate", "deep", "compose")
 ENGINES = ("local", "online")
 # Chosen from tests/eval_pedro_paramo.py runs (tests/DEEPSEEK_EVAL.md).
 DEFAULTS = {"engine": "local", "model": "deepseek-flash",
-            "effort": {"gloss": "none", "translate": "none", "deep": "none"}, "google_billing": "free"}
+            "effort": {"gloss": "none", "translate": "none", "deep": "none", "compose": "none"}, "google_billing": "free",
+            "web": True}
 BILLING = ("free", "paid")
 
 
@@ -60,6 +63,10 @@ class Settings:
     def google_paid(self) -> bool:
         return self.data.get("google_billing") == "paid"
 
+    @property
+    def web(self) -> bool:
+        return os.environ.get("BRIDGE_WEB", "").strip().lower() not in ("off", "0", "no") and bool(self.data.get("web"))
+
     def _merge(self, patch: dict) -> None:
         """Apply the valid parts of a settings patch; ignore anything else."""
         if not isinstance(patch, dict):
@@ -68,6 +75,8 @@ class Settings:
             self.data["engine"] = patch["engine"]
         if patch.get("model") in online.MODELS:
             self.data["model"] = patch["model"]
+        if isinstance(patch.get("web"), bool):
+            self.data["web"] = patch["web"]
         if patch.get("google_billing") in BILLING:
             self.data["google_billing"] = patch["google_billing"]
         eff = patch.get("effort")
@@ -86,5 +95,5 @@ class Settings:
         return self.public()
 
     def public(self) -> dict:
-        return {**copy.deepcopy(self.data), "engine": self.engine, "saved_engine": self.data["engine"],
+        return {**copy.deepcopy(self.data), "engine": self.engine, "web": self.web, "saved_engine": self.data["engine"],
                 "forced_engine": self.forced_engine or None}

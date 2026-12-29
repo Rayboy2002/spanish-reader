@@ -1,12 +1,16 @@
-"""Spanish Bridge: Mexican-Spanish lookups for LUTE v3 (offline by default; DeepSeek, Google and
-OpenRouter models optional).
+"""Spanish Bridge: Mexican-Spanish lookups for LUTE v3. Gemma on this Mac answers by default, helped by local
+dictionaries and, when "web dictionaries" is on, by online ones (single words only); DeepSeek, Google and
+OpenRouter models are optional.
 
 Run:  uvicorn spanish_bridge:app --host 127.0.0.1 --port 8765   (or ./start.sh)
 
 GET /lookup?term=&sentence=&prev=&next=&book=&page=   HTML card (Oxford instantly, gloss streams)
 GET /translate?text=&prev=&book=                       HTML translation pane (streams)
+GET /write                                             writing help: your sentence corrected + how a Mexican says it
 GET /api/gloss | /api/deep | /api/translate            SSE streams (event: token / done / error)
-GET /api/lookup                                        JSON (dictionary + slang + book notes + cached gloss)
+POST /api/compose {draft, meaning, address}            SSE stream for /write (event: review / done / error)
+GET /api/lookup                                        JSON (all evidence + cached gloss)
+POST /api/prepare {text, book}                         a page was opened: read its dictionary entries ahead
 GET|POST /api/settings                                 engine (local / online) + online model and effort
 POST /api/online/check?provider=                       test a provider's connection and key (free call)
 POST /api/keepwarm                                     page the model back in (sent by the reading page)
@@ -30,15 +34,18 @@ from fastapi import FastAPI, Query, Request
 from fastapi.responses import HTMLResponse, JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
-from bridge import grammar, oxford, pages, prompts
+from bridge import compose, oxford, pages, prompts, verify
+from bridge import evidence as evd
 from bridge import online as ol
-from bridge.booknotes import BOOKS, NoteHit
+from bridge.booknotes import BOOKS
 from bridge.llm import LLM, Route
 from bridge.orphan_guard import start_orphan_guard
 from bridge.settings import Settings
-from bridge.slang import GLOSSARY, SlangHit
-from bridge.spanish import clean_term, clean_text, norm_key
+from bridge.slang import GLOSSARY
+from bridge.spanish import clean_term, clean_text, fold, norm_key
 from bridge.store import Store, make_key
+from bridge.web import Web
+from bridge.wiktionary import WIKTIONARY
 
 ROOT = Path(__file__).resolve().parent
 MLX_URL = os.environ.get("MLX_URL", "http://127.0.0.1:8080")
@@ -73,6 +80,8 @@ async def lifespan(app: FastAPI):
     start_orphan_guard()
     app.state.store = Store(DB_PATH)
     app.state.settings = Settings(SETTINGS_PATH)
+    app.state.web = Web(app.state.store, lambda: app.state.settings.web)      # no client until a word needs it
+    app.state.prepared = ""
     app.state.online = ol.Online()        # no network traffic unless the engine is "online"
     app.state.online.google_paid = app.state.settings.google_paid
     app.state.online.on_google_billing = lambda: app.state.settings.update({"google_billing": "paid"})
@@ -83,6 +92,7 @@ async def lifespan(app: FastAPI):
     app.state.last_warm = 0.0
     yield
     await app.state.llm.close()
+    await app.state.web.close()
     await app.state.online.close()
     app.state.store.close()
 
@@ -107,45 +117,25 @@ def _origin_ok(request: Request) -> bool:
     return origin is None or origin in ALLOWED_ORIGINS
 
 
-# ----------------------------------------------------------------------------- evidence
-
-@dataclass
-class Evidence:
-    lk: oxford.Lookup
-    digest: str
-    slang: list[SlangHit]
-    notes: list[NoteHit]
-    form: str
-    name: bool
-
-    @property
-    def sig(self) -> str:                 # part of the cache key: results depend on the notes used
-        return ",".join(h.note.id for h in self.notes)
-
-    hints: tuple = ()
-
-    def prompt_kw(self) -> dict:
-        return {"oxford": self.digest, "slang": [h.prompt_line() for h in self.slang],
-                "notes": [h.prompt_line() for h in self.notes], "form": self.form, "name": self.name,
-                "hints": list(self.hints), "note_here": any(h.here for h in self.notes)}
+async def _json_body(request: Request) -> dict | JSONResponse:
+    """JSON object of a POST from the bridge or LUTE, else the error response to return."""
+    if not _origin_ok(request):
+        return JSONResponse({"error": "forbidden origin"}, status_code=403)
+    if not request.headers.get("content-type", "").startswith("application/json"):
+        return JSONResponse({"error": "send JSON"}, status_code=415)
+    try:
+        body = await request.json()
+    except ValueError:
+        body = None
+    return body if isinstance(body, dict) else JSONResponse({"error": "invalid JSON"}, status_code=400)
 
 
-def is_name(term: str, sentence: str) -> bool:
-    """Capitalized and not sentence-initial ('… está la Media Luna') -> probably a name."""
-    words = [w for w in term.split() if len(w) > 2]
-    if not words or not all(w[:1].isupper() for w in words):
-        return False
-    i = sentence.find(term)
-    return i > 0 and bool(re.search(r"[a-záéíóúñü,]\s*$", sentence[:i]))
+is_name = evd.is_name                     # used by tools/make_dataset.py, like evidence()
 
 
-def evidence(term: str, sentence: str, book: str = "") -> Evidence:
-    lk = oxford.lookup(term, sentence)
-    heads = tuple(e.headword for e in lk.entries)
-    return Evidence(lk, oxford.digest(lk), GLOSSARY.match(term, sentence, heads),
-                    BOOKS.match(book, term, sentence, heads) if book else [],
-                    oxford.clitic_form(lk) or lk.form_hint, is_name(term, sentence),
-                    tuple(grammar.hints(term, sentence)))
+def evidence(term: str, sentence: str, book: str = "") -> evd.Evidence:
+    """Local evidence only (tools/make_dataset.py, warm-up)."""
+    return evd.gather(term, sentence, book)
 
 
 # ----------------------------------------------------------------------------- engine routing
@@ -182,7 +172,7 @@ def model_menu(st) -> tuple[str, list[dict]]:
     s = st.settings
     selected = s.model if s.engine == "online" else "local"
     keyed = st.online.keyed()
-    groups = [{"label": "On this Mac", "options": [{"value": "local", "text": "Gemma 4 · local (offline)"}]}]
+    groups = [{"label": "On this Mac", "options": [{"value": "local", "text": "Gemma 4 · on this Mac"}]}]
     for pid, info in ol.PROVIDERS.items():
         opts = [{"value": m.id, "text": m.short} for m in ol.MODELS.values()
                 if m.provider == pid and (pid in keyed or m.id == selected)]
@@ -228,8 +218,27 @@ def _tr_key(text: str, sig: str = "", tag: str = "") -> str:
     return _tagged(PV, "tr", " ".join(text.split()), sig, tag=tag)
 
 
-def _passage_notes(book: str, text: str) -> list[NoteHit]:
-    return BOOKS.for_passage(book, text) if book else []
+async def _with_evidence(gen, ev: evd.Evidence, fresh: bool, book: str):
+    """The gloss stream, plus: evidence the web dictionaries just sent (for the card), and at the end whether the
+    dictionaries support the answer."""
+    text, chosen = "", None
+    gen = evd.without_choice(gen)
+    try:
+        if fresh:
+            yield "evidence", {"html": pages.evidence_html(ev, book)}
+        async for kind, data in gen:
+            if kind == "token":
+                text += data
+            elif kind == "reset":
+                text, chosen = "", None
+            elif kind == "choice":
+                chosen = data
+                data = {"n": data, "sense": ev.sense_id(data)}
+            elif kind == "done":
+                data = {**data, "support": ev.verdict(text, chosen).public(), "chosen": chosen}
+            yield kind, data
+    finally:
+        await gen.aclose()
 
 
 def _sse(gen, request: Request):
@@ -278,7 +287,8 @@ async def index(request: Request):
     info = {"mlx_lm.server": MLX_URL + (" (up)" if await llm.healthy() else " (DOWN)"),
             "local model": MLX_MODEL + (f" + LoRA {MLX_ADAPTER}" if MLX_ADAPTER else ""),
             "oxford private API": oxford.dcs.PRIVATE_API,
-            "slang entries": GLOSSARY.size, "book glossaries": {k: len(v) for k, v in BOOKS.books.items()},
+            "slang entries": GLOSSARY.size, "expression index": WIKTIONARY.info() or
+            "missing: run .venv/bin/python tools/build_web_glossary.py", "book glossaries": {k: len(v) for k, v in BOOKS.books.items()},
             "cache": st.store.counts(), "llm stats": llm.snapshot()["stats"]}
     return pages.status_page(info, _settings_payload(st))
 
@@ -290,18 +300,18 @@ async def lookup(request: Request, term: str = "", sentence: str = "", prev: str
     t0 = time.perf_counter()
     term, sentence, prev, nxt = _ctx(term, sentence, prev, next)
     store: Store = request.app.state.store
+    web: Web = request.app.state.web
     if term and _is_passage(term):
-        notes = _passage_notes(book, term)
+        pe = evd.passage(term, book, web, prev)
         params = {"text": term, "prev": prev, "book": book, "theme": theme}
-        sig = ",".join(h.note.id for h in notes)
-        p = plan(request, "translate", lambda tag: _tr_key(term, sig, tag))
-        resp = HTMLResponse(pages.translate_page(term, params, store.get("translate", p.key), notes,
+        p = plan(request, "translate", lambda tag: _tr_key(term, pe.sig, tag))
+        resp = HTMLResponse(pages.translate_page(term, params, store.get("translate", p.key), pe,
                                                  engine=engine_info(request, p)))
         resp.headers["Server-Timing"] = f"total;dur={(time.perf_counter() - t0) * 1000:.1f}"
         return resp
 
     t1 = time.perf_counter()
-    ev = evidence(term, sentence, book)
+    ev = evd.gather(term, sentence, book, web)
     t2 = time.perf_counter()
     ox_html = oxford.render_html(ev.lk)
     t3 = time.perf_counter()
@@ -310,9 +320,8 @@ async def lookup(request: Request, term: str = "", sentence: str = "", prev: str
     params = {"term": term, "sentence": sentence, "prev": prev, "next": nxt, "book": book, "page": page,
               "theme": theme}
     timings = {"oxford": (t2 - t1) * 1000, "render": (t3 - t2) * 1000}
-    html = pages.card(ev.lk, params, ev.slang, cached, stream_gloss=bool(term) and src != "xref",
-                      timings=timings, oxford_html=ox_html, notes=ev.notes, name=ev.name,
-                      engine=engine_info(request, p))
+    html = pages.card(ev, params, cached, stream_gloss=bool(term) and src != "xref",
+                      timings=timings, oxford_html=ox_html, engine=engine_info(request, p))
     total = (time.perf_counter() - t0) * 1000
     resp = HTMLResponse(html)
     resp.headers["Server-Timing"] = (f"oxford;dur={timings['oxford']:.1f}, render;dur={timings['render']:.1f}, "
@@ -326,12 +335,20 @@ async def translate(request: Request, text: str = "", prev: str = "", book: str 
                     theme: str = ""):
     text = clean_text(text)[:6000]
     store: Store = request.app.state.store
-    notes = _passage_notes(book, text)
-    sig = ",".join(h.note.id for h in notes)
+    pe = evd.passage(text, book, request.app.state.web, clean_text(prev)[:400])
     params = {"text": text, "prev": clean_text(prev)[:400], "book": book, "theme": theme}
-    p = plan(request, "translate", lambda tag: _tr_key(text, sig, tag))
-    return pages.translate_page(text, params, store.get("translate", p.key) if text else None, notes,
+    p = plan(request, "translate", lambda tag: _tr_key(text, pe.sig, tag))
+    return pages.translate_page(text, params, store.get("translate", p.key) if text else None, pe,
                                 engine=engine_info(request, p))
+
+
+@app.get("/write", response_class=HTMLResponse)
+async def write(request: Request, theme: str = ""):
+    st = request.app.state
+    p = plan(request, "compose", lambda tag: "")
+    if not p.route.online:                # prefill the long system prompt while the user types
+        asyncio.create_task(st.llm.ping(prompts.COMPOSE_SYSTEM))
+    return pages.write_page({"theme": theme}, engine=engine_info(request, p))
 
 
 # ----------------------------------------------------------------------------- streams
@@ -340,23 +357,44 @@ async def translate(request: Request, text: str = "", prev: str = "", book: str 
 async def api_gloss(request: Request, term: str = "", sentence: str = "", prev: str = "", next: str = "",
                     book: str = ""):
     term, sentence, prev, nxt = _ctx(term, sentence, prev, next)
-    ev = evidence(term, sentence, book)
-    msgs = prompts.gloss_messages(term, sentence, prev=prev, nxt=nxt, **ev.prompt_kw())
-    two_lines = oxford.wants_note(ev.lk, bool(ev.slang) or bool(ev.notes))
-    p = plan(request, "gloss", lambda tag: _gloss_key(term, sentence, ev.sig, tag))
-    gen = request.app.state.llm.stream("gloss", p.key, msgs, max_tokens=64 if two_lines else 20,
-                                       temperature=0.1, cancel_when_orphaned=False,
-                                       stop=None if two_lines else ["\n"],
-                                       route=p.route, fallback=p.fallback, note=p.note)
-    return _sse(gen, request)
+    return _sse(_gloss(request, term, sentence, prev, nxt, book), request)
+
+
+async def _gloss(request: Request, term: str, sentence: str, prev: str, nxt: str, book: str):
+    """The answer; then, when a web dictionary still had to be asked and has something new, a better one."""
+    web: Web = request.app.state.web
+    ev, fresh = await evd.gather_web(term, sentence, book, web)
+    while True:
+        msgs = prompts.gloss_messages(term, sentence, prev=prev, nxt=nxt, **ev.prompt_kw())
+        two_lines = ev.wants_note
+        p = plan(request, "gloss", lambda tag: _gloss_key(term, sentence, ev.sig, tag))
+        gen = request.app.state.llm.stream("gloss", p.key, msgs, max_tokens=68 if two_lines else 24,
+                                           temperature=0.0, cancel_when_orphaned=False,
+                                           stop=None if two_lines else ["\n"],
+                                           route=p.route, fallback=p.fallback, note=p.note,
+                                           check=evd.recheck(ev, msgs))
+        async for event in _with_evidence(gen, ev, fresh, book):
+            yield event
+        if evd._to_ask(ev, book, web):
+            yield "status", {"text": "checking the web dictionaries…"}
+        newer = await evd.later(ev, term, sentence, book, web)
+        yield "status", {"text": ""}
+        if not newer:
+            return
+        ev, fresh = newer, True
+        yield "reset", {"why": "web"}
 
 
 @app.get("/api/deep")
 async def api_deep(request: Request, term: str = "", sentence: str = "", prev: str = "", next: str = "",
                    book: str = ""):
     term, sentence, prev, nxt = _ctx(term, sentence, prev, next)
-    ev = evidence(term, sentence, book)
-    msgs = prompts.deep_messages(term, sentence, prev=prev, nxt=nxt, book=book, **ev.prompt_kw())
+    ev, _ = await evd.gather_web(term, sentence, book, request.app.state.web)
+    # the gloss on the card, unless the dictionaries disagree with it: both answers then tell the same story
+    n, gloss = evd.split_choice(request.app.state.store.get(
+        "gloss", plan(request, "gloss", lambda tag: _gloss_key(term, sentence, ev.sig, tag)).key) or "")
+    gloss = verify.line1(gloss) if gloss and ev.verdict(gloss, n).status in ("ok", "note") else ""
+    msgs = prompts.deep_messages(term, sentence, prev=prev, nxt=nxt, book=book, gloss=gloss, **ev.prompt_kw())
     p = plan(request, "deep", lambda tag: _deep_key(term, sentence, ev.sig, tag))
     gen = request.app.state.llm.stream("deep", p.key, msgs, max_tokens=280, temperature=0.3,
                                        cancel_when_orphaned=True, route=p.route, fallback=p.fallback,
@@ -367,15 +405,115 @@ async def api_deep(request: Request, term: str = "", sentence: str = "", prev: s
 @app.get("/api/translate")
 async def api_translate(request: Request, text: str = "", prev: str = "", book: str = ""):
     text = clean_text(text)[:6000]
-    notes = _passage_notes(book, text)
-    msgs = prompts.translate_messages(text, clean_text(prev)[:400], book, [h.prompt_line() for h in notes])
-    max_tokens = min(1500, 48 + int(len(text.split()) * 2.6))
-    sig = ",".join(h.note.id for h in notes)
-    p = plan(request, "translate", lambda tag: _tr_key(text, sig, tag))
-    gen = request.app.state.llm.stream("translate", p.key, msgs, max_tokens=max_tokens, temperature=0.2,
-                                       cancel_when_orphaned=True, route=p.route, fallback=p.fallback,
-                                       note=p.note)
-    return _sse(gen, request)
+    prev = clean_text(prev)[:400]
+    pe = evd.passage(text, book, request.app.state.web, prev)
+    p = plan(request, "translate", lambda tag: _tr_key(text, pe.sig, tag))
+    return _sse(_translation(request, p, text, prev, book, pe), request)
+
+
+async def _translation(request: Request, p: Plan, text: str, prev: str, book: str, pe: evd.PassageEvidence):
+    """Stream a translation. Then local Gemma settles the passage's hardest words (up to 3) with the gloss prompt: it
+    picks well from numbered meanings, but takes words at face value while translating ("the mother died when he lit the
+    lamp" for al alumbrarlo). If the translation missed one of those meanings, it is made again with them, and replaced
+    where that changes it. One word at a time, so that a click meanwhile is not kept waiting. Online models do not need this."""
+    st, max_tokens = request.app.state, min(1500, 48 + int(len(text.split()) * 2.6))
+    check = bool(pe.hard) and not p.route.online and st.store.get("translate", p.key) is None
+
+    def ask(kind: str, key: str):
+        msgs = prompts.translate_messages(text, prev, book, **pe.prompt_kw())
+        return st.llm.stream(kind, key, msgs, max_tokens=max_tokens, temperature=0.0, cancel_when_orphaned=True,
+                             route=p.route, fallback=p.fallback, note=p.note)
+
+    gens = [ask("draft" if check else "translate", p.key)]
+    draft, meta, found = "", None, []
+    try:
+        async for kind, data in gens[0]:
+            draft += data if kind == "token" else ""
+            meta = data if kind == "done" else meta
+            yield kind, data
+        if not check or meta is None:
+            return
+        yield "status", {"text": f"checking {', '.join(h[0] for h in pe.hard)}…"}
+        for h in pe.hard:
+            meaning = await _choose(st, *h, book)
+            if meaning and not verify.mentions(draft, meaning) and fold(h[0]).rstrip("s") not in fold(draft):   # huaraches may stay
+                found.append((h[0], meaning))
+        better, again = draft, None
+        if found:
+            pe.words += found
+            gens.append(ask("draft", _tagged(p.key, *(f"{w}={m}" for w, m in found))))
+            better = ""
+            async for kind, data in gens[1]:
+                better += data if kind == "token" else ""
+                again = data if kind == "done" else again
+        yield "status", {"text": ""}
+        if again is None or better.strip() == draft.strip():
+            st.store.put("translate", p.key, draft, meta)
+            return
+        st.store.put("translate", p.key, better, again)
+        yield "reset", {"why": "words"}
+        yield "token", better
+        yield "done", {**meta, "support": {"status": "words", "label": "; ".join(f"{w} = {m}" for w, m in found)}}
+    finally:
+        for g in gens:
+            await g.aclose()
+
+
+async def _choose(st, word: str, sentence: str, prev: str, nxt: str, book: str) -> str:
+    """What one word of a passage means there, by the gloss prompt; "" when no dictionary backs the answer or it is the
+    word's usual meaning, which the translator assumes anyway."""
+    ev, tag = evd.gather(word, sentence, book, st.web), st.llm.local.tag
+    raw = st.store.get("gloss", _gloss_key(word, sentence, ev.sig, tag))       # the reader has clicked it already
+    if raw is None:
+        raw = ""
+        msgs = prompts.gloss_messages(word, sentence, prev=prev, nxt=nxt, **ev.prompt_kw())
+        async for kind, data in st.llm.stream("choice", _tagged(PV, "choice", word, sentence, ev.sig, tag=tag), msgs,
+                                              max_tokens=24, temperature=0.0, stop=["\n"]):
+            raw = raw + data if kind == "token" else "" if kind == "reset" else raw
+    n, answer = evd.split_choice(raw)
+    answer = verify.line1(answer)
+    return answer if ev.verdict(answer, n).status in ("ok", "note") and not ev.is_usual(n) else ""
+
+
+def _compose_key(draft: str, meaning: str, address: str, tag: str = "") -> str:
+    # not norm_key: accents, capitals and punctuation are exactly what is being corrected
+    return _tagged(prompts.COMPOSE_VERSION, "compose", draft, meaning, address, tag=tag)
+
+
+async def _reviewed(gen, draft: str):
+    """Model tokens -> "review" events (compose.review) each time a labelled line is complete."""
+    text = ""
+    try:
+        async for ev, data in gen:
+            if ev == "token":
+                text += data
+                if "\n" in data:
+                    yield "review", compose.review(draft, text, final=False)
+            else:
+                if ev == "done":
+                    yield "review", compose.review(draft, text)
+                yield ev, data
+    finally:
+        await gen.aclose()                # detach from the job when the browser goes away
+
+
+@app.post("/api/compose")
+async def api_compose(request: Request):
+    """POST, so what the user writes stays out of URLs, and other websites cannot trigger it."""
+    body = await _json_body(request)
+    if isinstance(body, JSONResponse):
+        return body
+    draft, meaning = (" ".join(clean_text(str(body.get(k) or "")).split())[:n]
+                      for k, n in (("draft", 1200), ("meaning", 800)))
+    if not draft:
+        return JSONResponse({"error": "write a sentence first"}, status_code=400)
+    address = {"tu": "tú", "tú": "tú", "usted": "usted"}.get(str(body.get("address") or ""), "")
+    msgs = prompts.compose_messages(draft, meaning, address, compose.tone_hint(draft, meaning, address))
+    p = plan(request, "compose", lambda tag: _compose_key(draft, meaning, address, tag))
+    gen = request.app.state.llm.stream("compose", p.key, msgs, max_tokens=min(1800, 260 + 11 * len(draft.split())),
+                                       temperature=0.2, cancel_when_orphaned=True, route=p.route,
+                                       fallback=p.fallback, note=p.note)
+    return _sse(_reviewed(gen, draft), request)
 
 
 # ----------------------------------------------------------------------------- settings / online
@@ -383,7 +521,7 @@ async def api_translate(request: Request, text: str = "", prev: str = "", book: 
 def _settings_payload(st) -> dict:
     paid = st.settings.google_paid
     prov = _selected_provider(st)
-    return {"settings": st.settings.public(), "providers": st.online.status(),
+    return {"settings": st.settings.public(), "providers": st.online.status(), "web": st.web.status(),
             "online": prov.status() if prov else None,          # the selected model's provider
             "spend": st.store.spend_summary(),
             "models": {m.id: {"label": m.label, "short": m.short, "provider": m.provider, "tier": m.tier,
@@ -400,14 +538,9 @@ async def get_settings(request: Request):
 
 @app.post("/api/settings")
 async def post_settings(request: Request):
-    if not _origin_ok(request):
-        return JSONResponse({"error": "forbidden origin"}, status_code=403)
-    if not request.headers.get("content-type", "").startswith("application/json"):
-        return JSONResponse({"error": "send JSON"}, status_code=415)
-    try:
-        patch = await request.json()
-    except ValueError:
-        return JSONResponse({"error": "invalid JSON"}, status_code=400)
+    patch = await _json_body(request)
+    if isinstance(patch, JSONResponse):
+        return patch
     st = request.app.state
     before = (st.settings.engine, st.settings.model)
     st.settings.update(patch)
@@ -436,11 +569,13 @@ async def online_check(request: Request, provider: str = ""):
 @app.get("/api/lookup")
 async def api_lookup(request: Request, term: str = "", sentence: str = "", book: str = ""):
     term, sentence, _, _ = _ctx(term, sentence, "", "")
-    ev = evidence(term, sentence, book)
+    ev = evd.gather(term, sentence, book, request.app.state.web)
     p = plan(request, "gloss", lambda tag: _gloss_key(term, sentence, ev.sig, tag))
     return {"term": term, "method": ev.lk.method, "source": ev.lk.source, "resolved": ev.lk.resolved,
             "oxford_ms": round(ev.lk.ms, 2), "digest": ev.digest,
-            "wants_note": oxford.wants_note(ev.lk, bool(ev.slang) or bool(ev.notes)),
+            "wants_note": ev.wants_note,
+            "meanings": [o.text for o in ev.options], "wiki": ev.wiki,
+            "expressions": [p.prompt_line() + f" ({p.source})" for p in ev.phrases],
             "form": ev.form, "name": ev.name, "hints": list(ev.hints), "slang": [h.__dict__ for h in ev.slang],
             "book_notes": [{"lemma": h.note.lemma, "definition": h.note.definition, "here": h.here}
                            for h in ev.notes],
@@ -461,6 +596,32 @@ async def keepwarm(request: Request):
     return {"warm": "started"}
 
 
+@app.post("/api/prepare")
+async def prepare(request: Request):
+    """The reading page sends its text here (this Mac only) when it opens. Its dictionary entries are read ahead, so
+    clicks are instant, and with web dictionaries on, its rare words and names are looked up in the background."""
+    if not _origin_ok(request):
+        return JSONResponse({"error": "forbidden origin"}, status_code=403)
+    try:
+        body = json.loads((await request.body())[:200_000])
+        text, book = clean_text(str(body.get("text") or ""))[:20_000], str(body.get("book") or "")[:120]
+    except (ValueError, AttributeError):
+        return JSONResponse({"error": "invalid JSON"}, status_code=400)
+    st = request.app.state
+    if not text or text == st.prepared:
+        return {"prepared": "already" if text else "nothing"}
+    st.prepared = text
+    st.preparing = asyncio.create_task(_prepare(st, text, book))      # kept: asyncio only holds a weak reference
+    return {"prepared": "started"}
+
+
+async def _prepare(st, text: str, book: str) -> None:
+    words, names = await asyncio.to_thread(evd.page_words, text, book)
+    st.web.prepare("asale", words)
+    st.web.prepare("wikipedia", names)
+    await asyncio.to_thread(evd.read_ahead, text)
+
+
 @app.get("/health")
 async def health(request: Request):
     st = request.app.state
@@ -470,6 +631,7 @@ async def health(request: Request):
             "model": st.settings.model if st.settings.engine == "online" else "local",
             "online": (st.online.unavailable_reason(st.settings.model) or "available")
             if st.settings.engine == "online" else None,
+            "expressions": WIKTIONARY.info().get("phrases", 0), "web_dictionaries": st.settings.web,
             "book_glossaries": sorted(BOOKS.books), "uptime_s": round(time.time() - st.started)}
 
 
@@ -477,7 +639,7 @@ async def health(request: Request):
 async def stats(request: Request):
     st = request.app.state
     return {**st.llm.snapshot(), "cache": st.store.counts(), "engine": st.settings.engine,
-            "spend": st.store.spend_summary()}
+            "spend": st.store.spend_summary(), "web": st.web.status()}
 
 
 _WARM_SENTENCE = "Doña Chuy sacó un sobre del cajón y se lo dio a Mariana antes de que se fuera."
@@ -496,7 +658,8 @@ async def warmup(request: Request):
     p = _selected_provider(st)
     probe = p.check() if st.settings.engine == "online" and p else None
     results = await asyncio.gather(st.llm.warmup(convs), *([probe] if probe else []))
-    out = {"warmup": results[0], "engine": st.settings.engine}
+    out = {"warmup": results[0], "engine": st.settings.engine, "web": st.settings.web,
+           "expressions": WIKTIONARY.info().get("phrases", 0)}
     if probe:
         out["online"] = {k: v for k, v in results[1].items() if k in ("ok", "reason", "ms", "balance")}
     return out
@@ -515,7 +678,8 @@ async def cache_clear(request: Request, kind: str = "", term: str = "", sentence
     t, s, _, _ = _ctx(term, sentence, "", "")
     m = ol.MODELS.get(st.settings.model)
     tags = {"", st.llm.local.tag} | ({Route(m.provider, m.id, e).tag for e in ol.EFFORTS} if m else set())
-    for sig in {"", evidence(t, s, book).sig if book else ""}:
+    sigs = {"", evd.gather(t, s, book).sig, evd.gather(t, s, book, st.web).sig, evd.gather(t, s).sig}
+    for sig in sigs:
         for tag in tags:
             store.delete(kind, key(t, s, sig, tag))
     return {"deleted": True}

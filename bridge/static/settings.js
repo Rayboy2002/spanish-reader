@@ -54,6 +54,11 @@
     $("#spend").innerHTML = `<b>Online spend:</b> today $${(t.usd || 0).toFixed(4)} (${t.requests || 0} requests) · ` +
       `all time $${(a.usd || 0).toFixed(4)} (${a.requests || 0} requests)` +
       (byModel.length ? `<br>${byModel.join(" · ")}` : "");
+    const w = p.web || {}, seen = w.cached || {}, src = Object.values(w.sources || {});
+    const waiting = src.reduce((n, x) => n + (x.queued || 0), 0);
+    const trouble = src.filter((x) => x.state !== "ok").map((x) => `${esc(x.label)}: ${esc(x.state)}`);
+    $("#web-info").innerHTML = `Kept on this Mac: ${seen.asale || 0} words, ${seen.wikipedia || 0} names` +
+      (waiting ? ` · ${waiting} waiting to be looked up` : "") + (trouble.length ? `<br>⚠ ${trouble.join(" · ")}` : "");
     const s = p.settings || {};
     const sel = s.engine === "online" ? s.model : "local";
     const m = models[sel];
@@ -69,7 +74,8 @@
       else if (k === "choice") {
         if (v === "local") out.engine = "local";
         else { out.engine = "online"; out.model = v; }
-      } else out[k] = v;
+      } else if (k === "web") out.web = v === "on";
+      else out[k] = v;
     }
     return out;
   }

@@ -319,7 +319,7 @@ def cmd_select(args) -> None:
     for c in chosen:
         s, term, sentence, prev, nxt, ev = ctx(c)
         ev_cache[id(c)] = (s, term, sentence, prev, nxt, ev)
-        two = oxford.wants_note(ev.lk, bool(ev.slang) or bool(ev.notes))
+        two = ev.wants_note
         items.append(dict(
             id=_id("gloss", s.title, term, sentence), kind="gloss", book=s.book, title=s.title, term=term,
             cat=c["cat"], score=round(c["score"], 3), wants_note=two, max_tokens=64 if two else 20,

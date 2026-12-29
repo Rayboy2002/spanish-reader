@@ -8,8 +8,10 @@ Resolution order for a clicked word:
   4. accent restoration (platicame -> platícame)
   5. follow "▶ X" cross-references, including the exact target sense (vámonos ▶ ir)
   6. Larousse (Spanish-only) as a last resort (güey)
-Multi-word selections: exact phrase headword, else idiom/example search inside the
-entries of the phrase's content words (ni modo -> modo, qué padre -> padre).
+Multi-word selections: exact phrase headword, also without the words a reader happens to select
+around it (el dedo del corazón -> dedo corazón), else idiom/example search inside the entries of the
+phrase's content words (ni modo -> modo, qué padre -> padre). bridge/phrases.py finds expressions
+around a single clicked word.
 Sentence context marks idioms/short examples that occur in the sentence as "hits",
 so the right sense (e.g. padre = "great" in ¡qué padre!) is prioritized.
 """
@@ -26,7 +28,7 @@ from urllib.parse import quote
 
 from . import dcs
 from .spanish import (PLACEHOLDERS, STOPWORDS, accent_variants, clean_term, clitic_candidates, derivation_candidates,
-                      contains_phrase, content_words, fold, fold_tokens, strip_accents)
+                      contains_phrase, content_words, fold, fold_tokens, inflection_candidates, strip_accents)
 
 OXFORD_ID = "com.apple.dictionary.OxfordSpanish"
 LAROUSSE_ID = "com.apple.dictionary.es.DGLEV"
@@ -41,6 +43,17 @@ LONG_ENTRY_CHARS = 1800
 
 
 @dataclass
+class Group:
+    """Translations that share a context: "(en respuesta a un pedido) of course, certainly"."""
+    ind: str
+    trans: list[str]
+    gl: str                        # explanation: Creole (of European descent born in a Spanish American colony)
+
+    def text(self) -> str:
+        return ", ".join(self.trans[:4]) + (f" ({self.gl})" if self.gl else "")
+
+
+@dataclass
 class Sense:
     id: str
     kind: str                      # "sense" | "idiom"
@@ -52,6 +65,8 @@ class Sense:
     trans: list[str] = field(default_factory=list)
     examples: list[tuple[str, str]] = field(default_factory=list)
     idiom: str = ""
+    also: list[str] = field(default_factory=list)     # other wordings: ¡faltaría más!, ¡no faltaba más!
+    groups: list[Group] = field(default_factory=list)
     order: int = 0
     el: ET.Element | None = None
 
@@ -157,6 +172,8 @@ def _make_sense(el: ET.Element, kind: str, pos: str, order: int) -> Sense:
         elif "trans" in c:            # labels inside a translation (e.g. "lorry (British English)") stay there
             s.trans.append(_txt(d).strip(", "))
         elif "idm" in c:
+            if s.idiom:
+                s.also.append(_txt(d))
             s.idiom = s.idiom or _txt(d)
         else:
             descend = True
@@ -170,7 +187,24 @@ def _make_sense(el: ET.Element, kind: str, pos: str, order: int) -> Sense:
                 s.examples.append((ex, ", ".join(_uniq(tr))))
     s.labels = _uniq(s.labels)
     s.trans = _uniq(s.trans)
+    for d in _walk(el, ("semb", "idmsec", "exg")):
+        if "trg" in _cls(d):
+            part = {k: [_txt(x) for x in _walk(d, ()) if k in _cls(x)] for k in ("ind", "trans", "gl")}
+            trans = _uniq(_GENDER.sub("", t).strip(", ") for t in part["trans"])
+            if trans:
+                s.groups.append(Group("; ".join(_uniq(part["ind"])).strip("() "), trans,
+                                      "; ".join(_uniq(part["gl"])).strip("() ")[:90]))
     return s
+
+
+_GENDER = re.compile(r"\s*\((?:masculine and feminine|masculine|feminine|plural|\+ [^)]*)\)")
+
+
+def explanation(s: Sense) -> str:
+    """The whole text of a sense that has no translation: "(en México) = Partido Revolucionario Institucional"."""
+    if s.el is not None and any("semb" in _cls(x) for x in s.el.iter() if x is not s.el):
+        return ""                                      # only a heading over numbered sub-senses
+    return re.sub(r"^\s*(?:[A-Z]\s+)?\d*\s*", "", _txt(s.el))[:160] if s.el is not None else ""
 
 
 @functools.lru_cache(maxsize=2048)
@@ -233,6 +267,18 @@ def _spanish_entries(term: str) -> tuple[Entry, ...]:
     return tuple(out)
 
 
+@functools.lru_cache(maxsize=16384)
+def headwords(term: str) -> tuple[str, ...]:
+    """Headwords Oxford files a form under (echaba -> echar); fast: entries are not read."""
+    d = _dict(OXFORD_ID)
+    return tuple(dict.fromkeys(dcs.headwords(d, term))) if d is not None else ()
+
+
+def word_entries(word: str) -> list[Entry]:
+    """Entries for a word as it stands in a text (inflected, with pronouns…)."""
+    return _resolve_word(word)[0]
+
+
 @functools.lru_cache(maxsize=1024)
 def _larousse_entries(term: str) -> tuple[Entry, ...]:
     d = _dict(LAROUSSE_ID)
@@ -260,6 +306,7 @@ def _resolve_word(w: str) -> tuple[list[Entry], str, set[str]]:
         attempts.append((w.lower(), "exact"))
     if strip_accents(w.lower()) != w.lower():
         attempts.append((strip_accents(w.lower()), "accent"))
+    attempts += [(c, "inflection") for c in inflection_candidates(w)]      # hijas -> hija
     attempts += [(c, "clitic") for c in clitic_candidates(w)]
     for c, kind in derivation_candidates(w):           # muchachita, padrecito, retemuchas, -mente
         attempts.append((c, kind))
@@ -288,6 +335,9 @@ def _resolve_word(w: str) -> tuple[list[Entry], str, set[str]]:
         break
     if not entries and held:
         entries, method = held
+    if method == "exact" and w[-1:] == "s":           # gatas alone misses gato (cat; Mexico: maid), criadas finds only criar
+        for one in inflection_candidates(w)[:1]:
+            entries += [e for e in _spanish_entries(one) if e.id not in {x.id for x in entries} and not e.is_verb]
 
     anchors: set[str] = set()
     for e in list(entries):
@@ -302,6 +352,42 @@ def _resolve_word(w: str) -> tuple[list[Entry], str, set[str]]:
                     anchors.add(t.anchors.get(anchor, anchor))
             method = f"{method}+xref"
     return entries, method, anchors
+
+
+_EDGE = STOPWORDS | {"ese", "esos", "esas", "estos", "estas", "aquel", "aquella", "todo", "toda", "cada", "otro", "otra"}
+
+
+@functools.lru_cache(maxsize=2048)
+def compound(phrase: str) -> tuple[Entry, ...]:
+    """Entries of a compound headword inside a selection: "el dedo del corazón" -> dedo corazón.
+    Also when typed without accents or with de for del ("dedo de corazon")."""
+    words = re.findall(r"[^\W\d_]+", phrase.lower())
+    while words and fold(words[0]) in _EDGE:
+        words = words[1:]
+    while words and fold(words[-1]) in _EDGE:
+        words = words[:-1]
+    if not 2 <= len(words) <= 6:
+        return ()
+
+    def spelled(w: str) -> str:                        # corazon -> corazón
+        if w in _EDGE or any(c in "áéíóúü" for c in w):
+            return w
+        return next((h.lower() for h in headwords(w) if fold(h) == fold(w)), w)
+
+    fixed = [spelled(w) for w in words]
+    seen = []
+    single = [next((h.lower() for h in headwords(w) if h[-2:] not in ("ar", "er", "ir")), w) if w not in _EDGE else w
+              for w in fixed]
+    for v in (words, fixed, single, ["del" if w == "de" else w for w in single],
+              [w for w in single if w not in ("de", "del", "la", "el")]):
+        group = " ".join(v)
+        if len(v) < 2 or group in seen:
+            continue
+        seen.append(group)
+        found = tuple(e for e in _spanish_entries(group) if " " in e.headword)
+        if found:
+            return found
+    return ()
 
 
 def _overlap(sentence_tokens: set[str], s: Sense) -> float:
@@ -364,11 +450,16 @@ def _phrase_hits(entries: list[Entry], phrase: str, sentence: str = "",
     return hits
 
 
-def _order_entries(entries: list[Entry], hit_ids: set[str], prefer_verbs: bool) -> list[Entry]:
+def _order_entries(entries: list[Entry], hit_ids: set[str], prefer_verbs: bool, term: str = "") -> list[Entry]:
+    """Entries matched in the sentence first, then common words, then the word's own entry before one it is
+    only a form of (harto before hartar, apero before aperar)."""
+    own = {fold(term), *map(fold, inflection_candidates(term))}
+
     def key(ie):
         i, e = ie
         has_hit = any(s.id in hit_ids for s in e.senses)
-        return (not has_hit, not (prefer_verbs and e.is_verb), not e.frequent, i)
+        return (not has_hit, not (prefer_verbs and e.is_verb), not e.frequent, fold(e.headword) not in own,
+                not any(s.region == "mx" and s.trans for s in e.senses), i)
     return [e for _, e in sorted(enumerate(entries), key=key)]
 
 
@@ -444,6 +535,8 @@ def lookup(term: str, sentence: str = "") -> Lookup:
     else:
         entries, method = list(_spanish_entries(q) or _spanish_entries(q.lower())), "exact"
         if not entries:
+            entries, method = list(compound(q)), "compound"
+        if not entries:
             pool: list[Entry] = []
             for w in content_words(q):
                 es, _m, anchors = _resolve_word(w)
@@ -464,7 +557,8 @@ def lookup(term: str, sentence: str = "") -> Lookup:
 
     if sentence:
         lk.hit_ids |= _sentence_hits([e for e in entries if e.source == "oxford"], sentence)
-    lk.entries = _order_entries(entries, lk.hit_ids | lk.surface_ids, prefer_verbs=method.startswith("clitic"))
+    lk.entries = _order_entries(entries, lk.hit_ids | lk.surface_ids, prefer_verbs=method.startswith("clitic"),
+                                term=q)
     lk.method = method
     lk.resolved = ", ".join(_uniq([e.headword for e in lk.entries])) if lk.entries else ""
     head = lk.entries[0].headword if lk.entries else ""
@@ -739,6 +833,8 @@ def wants_note(lk: Lookup, has_slang: bool) -> bool:
     cajón) get a one-line gloss: Gemma otherwise pads them with filler notes."""
     if has_slang or lk.source != "oxford":
         return True
+    if lk.method == "compound":                        # dedo corazón = middle finger: nothing to add
+        return any(s.region for e in lk.entries for s in e.senses)
     if len(lk.term.split()) > 1:
         # a plain idiom Oxford already translates (de todos modos = anyway) needs no note
         return not lk.phrase_hits or any(s.region for _, s in lk.phrase_hits)

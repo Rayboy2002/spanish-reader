@@ -127,6 +127,26 @@ def derivation_candidates(word: str) -> list[tuple[str, str]]:
     return out
 
 
+def inflection_candidates(word: str) -> list[str]:
+    """Singular / masculine forms of a plural or feminine word: hijas -> hija, hijo; panes -> pan.
+    Oxford's own lemmatizer covers most forms but has gaps (hijas finds nothing)."""
+    w = word.lower()
+    out = []
+    if w.endswith("ces") and len(w) > 4:
+        out.append(w[:-3] + "z")
+    if w.endswith("as") and len(w) > 4:
+        out += [w[:-1], w[:-2] + "o"]
+    elif w.endswith("os") and len(w) > 4:
+        out.append(w[:-1])
+    elif w.endswith("es") and len(w) > 4:
+        out += [w[:-2], w[:-1]]
+    elif w.endswith("s") and len(w) > 4:
+        out.append(w[:-1])
+    elif w.endswith("a") and len(w) > 3:
+        out.append(w[:-1] + "o")
+    return out
+
+
 def accent_variants(word: str) -> list[str]:
     """platicame -> [platicamé, platicáme, platícame, plátícame…] (right to left)."""
     w = word.lower()

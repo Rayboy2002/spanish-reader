@@ -3,6 +3,7 @@
 Equivalent to `python -m lute.main --local`, plus:
   * injects /bridge-ext/lute_bridge.js into the reading page (adds sentence context
     to bridge dictionary URLs, see bridge/static/lute_bridge.js);
+  * adds a "Write" link (the bridge's /write page) to LUTE's top menu and reading menu;
   * sends a Content-Security-Policy on LUTE pages that blocks any browser request to
     non-local hosts (offline guarantee; disable with --allow-online);
   * binds to 127.0.0.1 only.
@@ -10,9 +11,11 @@ Equivalent to `python -m lute.main --local`, plus:
 from __future__ import annotations
 
 import argparse
+import html
 import json
 import logging
 import os
+import re
 from pathlib import Path
 
 from flask import request, send_from_directory
@@ -22,6 +25,10 @@ ROOT = Path(__file__).resolve().parent
 STATIC = ROOT / "bridge" / "static"
 CONFIG = ROOT / "lute_config.yml"
 READ_ENDPOINTS = {"read.read", "read.read_page"}
+# Where the "Write" link goes: before "About" in the top menu, before "Next theme" in the reading menu.
+# If LUTE changes these menus the link is just missing (the page is also linked from the bridge's settings).
+TOP_MENU = re.compile(rb'(?=<div class="menu-item">\s*<span id="menu_about">)')
+READING_MENU = re.compile(rb'(?=<li>\s*<a id="next_theme")')
 
 logging.getLogger("waitress.queue").setLevel(logging.ERROR)
 logging.getLogger("natto").setLevel(logging.CRITICAL)
@@ -46,6 +53,9 @@ def build_app(bridge: str, allow_online: bool = False):
 
     js = STATIC / "lute_bridge.js"
     policy = csp(bridge)
+    link = f'href="{html.escape(bridge, quote=True)}/write" target="_blank" title="Check a Spanish sentence you wrote"'
+    top_link = f'<div class="menu-item"><span><a class="home-link" {link}>Write</a></span></div>\n      '.encode()
+    reading_link = f'<li><a class="reading-menu-item" {link}>Write in Spanish</a></li>\n  '.encode()
 
     @app.route("/bridge-ext/<path:name>")
     def bridge_ext(name):
@@ -57,8 +67,14 @@ def build_app(bridge: str, allow_online: bool = False):
             return resp
         if not allow_online:
             resp.headers["Content-Security-Policy"] = policy
-        if request.endpoint in READ_ENDPOINTS and not resp.direct_passthrough:
-            body = resp.get_data()
+        if resp.direct_passthrough:
+            return resp
+        body = resp.get_data()
+        linked = READING_MENU.sub(reading_link, TOP_MENU.sub(top_link, body, count=1), count=1)
+        if linked != body:
+            body = linked
+            resp.set_data(body)
+        if request.endpoint in READ_ENDPOINTS:
             i = body.rfind(b"</body>")
             if i != -1:
                 tag = (f'<script>window.__SPANISH_BRIDGE__={json.dumps(bridge)};</script>'
