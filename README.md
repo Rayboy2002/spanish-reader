@@ -30,7 +30,7 @@ A 4B model translates set phrases word by word: *el dedo del corazón* came out 
   meaning, not that this meaning is certain to fit the sentence.
 - **Translations:** hard words are checked afterwards, and the translation is replaced if it missed one.
 
-There is also a writing page, <http://127.0.0.1:8765/write>, that corrects a Spanish sentence and shows how a Mexican would say it.
+There is also a writing page, "Write" in LUTE's menu (<http://localhost:5001/write>), that corrects a Spanish sentence and shows how a Mexican would say it.
 
 ## Run
 

@@ -1,0 +1,45 @@
+/* The Write page inside LUTE. Fonts, colors, links, buttons, focus and themes come from LUTE's styles.css and the
+   selected theme; these rules only repeat, for this page's ids, what LUTE sets by id for its own forms. */
+
+/* like #book (Create new book) */
+.writetable { width: 80%; }
+.writetable td:first-child { width: 15rem; }
+
+/* like LUTE's "common form styles" and its small selects */
+#draft, #meaning, #address, #engine-sel {
+    font-family: inherit;
+    border: 1px solid var(--form-border-color);
+    border-radius: var(--form-border-radius);
+    box-sizing: border-box;
+    padding: 0.2rem 0.2rem;
+}
+#draft, #meaning { font-size: 0.9rem; }
+#address, #engine-sel { width: 16rem; max-width: 100%; }
+#engine-sel { margin-right: 0.5rem; }
+#engine-sel + a { white-space: nowrap; }
+
+#go { margin-top: 0.6rem; }
+#meta { margin-left: 0.5rem; }
+
+/* The answer: the same two columns, so it lines up with the form. */
+#review { margin: 2rem 0; }
+#review td { padding-bottom: 0.9rem; }
+#review p { margin: 0 0 5px 0; }
+#review ul { margin: 0; padding-left: 1.2rem; }
+#review li { margin-bottom: 0.2rem; }
+#review .main { font-weight: bold; }
+#review .copy { margin-top: 0.2rem; }
+#review .tick { vertical-align: middle; margin-right: 0.3rem; }
+
+/* Corrections use the word highlights of the reading page (span.status1 / span.status5), so each theme colors them.
+   Strike-through and bold carry the meaning in themes where a highlight is transparent. */
+#review del { text-decoration: line-through; }
+#review ins { text-decoration: none; font-weight: bold; }
+
+/* phones: label above its field */
+@media screen and (max-width: 600px) {
+    .writetable { width: 100%; }
+    .writetable td, .writetable td:first-child { display: block; width: auto; }
+    .writetable td:first-child { padding-top: 0.6rem; }
+    #review td:first-child { padding-bottom: 0; }
+}

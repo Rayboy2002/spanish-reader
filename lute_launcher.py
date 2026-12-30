@@ -3,7 +3,8 @@
 Equivalent to `python -m lute.main --local`, plus:
   * injects /bridge-ext/lute_bridge.js into the reading page (adds sentence context
     to bridge dictionary URLs, see bridge/static/lute_bridge.js);
-  * adds a "Write" link (the bridge's /write page) to LUTE's top menu and reading menu;
+  * adds the Write page (/write, bridge/templates/write.html, built on LUTE's base.html so it follows
+    LUTE's layout and theme) and links to it in LUTE's top menu and reading menu;
   * sends a Content-Security-Policy on LUTE pages that blocks any browser request to
     non-local hosts (offline guarantee; disable with --allow-online);
   * binds to 127.0.0.1 only.
@@ -11,22 +12,23 @@ Equivalent to `python -m lute.main --local`, plus:
 from __future__ import annotations
 
 import argparse
-import html
 import json
 import logging
 import os
 import re
 from pathlib import Path
 
-from flask import request, send_from_directory
+from flask import Blueprint, render_template, request, send_from_directory
 from waitress import serve
 
 ROOT = Path(__file__).resolve().parent
 STATIC = ROOT / "bridge" / "static"
+TEMPLATES = ROOT / "bridge" / "templates"
 CONFIG = ROOT / "lute_config.yml"
 READ_ENDPOINTS = {"read.read", "read.read_page"}
 # Where the "Write" link goes: before "About" in the top menu, before "Next theme" in the reading menu.
 # If LUTE changes these menus the link is just missing (the page is also linked from the bridge's settings).
+# From a book it opens in a new tab, like LUTE's own "Keyboard shortcuts" there.
 TOP_MENU = re.compile(rb'(?=<div class="menu-item">\s*<span id="menu_about">)')
 READING_MENU = re.compile(rb'(?=<li>\s*<a id="next_theme")')
 
@@ -53,9 +55,17 @@ def build_app(bridge: str, allow_online: bool = False):
 
     js = STATIC / "lute_bridge.js"
     policy = csp(bridge)
-    link = f'href="{html.escape(bridge, quote=True)}/write" target="_blank" title="Check a Spanish sentence you wrote"'
+    link = 'href="/write" title="Check a Spanish sentence you wrote"'
     top_link = f'<div class="menu-item"><span><a class="home-link" {link}>Write</a></span></div>\n      '.encode()
-    reading_link = f'<li><a class="reading-menu-item" {link}>Write in Spanish</a></li>\n  '.encode()
+    reading_link = f'<li><a class="reading-menu-item" {link} target="_blank">Write in Spanish</a></li>\n  '.encode()
+    pages = Blueprint("bridge_pages", __name__, template_folder=str(TEMPLATES))
+
+    @pages.route("/write")
+    def write():
+        version = max(int((STATIC / f).stat().st_mtime) for f in ("write.css", "write.js", "card.js"))
+        return render_template("write.html", bridge=bridge, version=version)
+
+    app.register_blueprint(pages)
 
     @app.route("/bridge-ext/<path:name>")
     def bridge_ext(name):

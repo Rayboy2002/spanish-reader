@@ -6,9 +6,11 @@ Run:  uvicorn spanish_bridge:app --host 127.0.0.1 --port 8765   (or ./start.sh)
 
 GET /lookup?term=&sentence=&prev=&next=&book=&page=   HTML card (Oxford instantly, gloss streams)
 GET /translate?text=&prev=&book=                       HTML translation pane (streams)
-GET /write                                             writing help: your sentence corrected + how a Mexican says it
+GET /write                                             sends you to LUTE's Write page (served by lute_launcher.py)
 GET /api/gloss | /api/deep | /api/translate            SSE streams (event: token / done / error)
-POST /api/compose {draft, meaning, address}            SSE stream for /write (event: review / done / error)
+GET /api/compose                                       models the Write page can offer; reads its prompt ahead
+POST /api/compose {draft, meaning, address}            writing help: your sentence corrected + how a Mexican says it
+                                                       (SSE, event: review / done / error)
 GET /api/lookup                                        JSON (all evidence + cached gloss)
 POST /api/prepare {text, book}                         a page was opened: read its dictionary entries ahead
 GET|POST /api/settings                                 engine (local / online) + online model and effort
@@ -31,7 +33,8 @@ from typing import Callable
 from urllib.parse import urlparse
 
 from fastapi import FastAPI, Query, Request
-from fastapi.responses import HTMLResponse, JSONResponse, Response, StreamingResponse
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
 from bridge import compose, oxford, pages, prompts, verify
@@ -108,6 +111,11 @@ async def security_headers(request: Request, call_next):
         resp.headers["Content-Security-Policy"] = CSP
     resp.headers.setdefault("Cache-Control", "no-store")
     return resp
+
+
+# LUTE's Write page calls /api/compose and /api/settings from LUTE's own address; no other site may read an answer.
+app.add_middleware(CORSMiddleware, allow_origins=LUTE_ORIGINS.split(), allow_methods=["GET", "POST"],
+                   allow_headers=["Content-Type"])
 
 
 def _origin_ok(request: Request) -> bool:
@@ -342,13 +350,10 @@ async def translate(request: Request, text: str = "", prev: str = "", book: str 
                                 engine=engine_info(request, p))
 
 
-@app.get("/write", response_class=HTMLResponse)
-async def write(request: Request, theme: str = ""):
-    st = request.app.state
-    p = plan(request, "compose", lambda tag: "")
-    if not p.route.online:                # prefill the long system prompt while the user types
-        asyncio.create_task(st.llm.ping(prompts.COMPOSE_SYSTEM))
-    return pages.write_page({"theme": theme}, engine=engine_info(request, p))
+@app.get("/write")
+async def write():
+    """The page itself is a LUTE page (lute_launcher.py); this keeps the old address working."""
+    return RedirectResponse(LUTE_ORIGINS.split()[0] + "/write")
 
 
 # ----------------------------------------------------------------------------- streams
@@ -495,6 +500,17 @@ async def _reviewed(gen, draft: str):
                 yield ev, data
     finally:
         await gen.aclose()                # detach from the job when the browser goes away
+
+
+@app.get("/api/compose")
+async def compose_models(request: Request):
+    """Called when the Write page opens: its model menu."""
+    p = plan(request, "compose", lambda tag: "")
+    if not p.route.online:                # prefill the long system prompt while the user types
+        asyncio.create_task(request.app.state.llm.ping(prompts.COMPOSE_SYSTEM))
+    info = engine_info(request, p)
+    state, title = pages.engine_state(info)
+    return {"selected": info["selected"], "groups": info["groups"], "forced": info["forced"], "state": state, "title": title}
 
 
 @app.post("/api/compose")

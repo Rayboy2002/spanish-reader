@@ -1,4 +1,4 @@
-"""Server-rendered HTML for the lookup card, the translation pane, the writing page and the settings.
+"""Server-rendered HTML for the lookup card, the translation pane and the settings (the Write page is a LUTE page).
 
 The Oxford entry (and any cached gloss) is in the first response, so it paints
 immediately; card.js then streams whatever is not cached yet.
@@ -13,7 +13,7 @@ from . import web
 from .evidence import Evidence, PassageEvidence, split_choice
 from .slang import SlangHit
 
-_STATIC_VER = "10"
+_STATIC_VER = "11"
 
 
 def _e(s: str) -> str:
@@ -130,28 +130,26 @@ def _links_html(ev: Evidence) -> str:
         f'<a href="{_e(u)}" target="_blank" rel="noopener noreferrer">{_e(n)} ↗</a>' for n, u in sites) + "</p>")
 
 
+def engine_state(engine: dict) -> tuple[str, str]:
+    """(on | down | off, explanation) of the selected model; also for the model menu of LUTE's Write page."""
+    if engine["setting"] != "online":
+        cls, title = "off", ("Gemma on this Mac answers. Picking an online model sends what you look up (with its "
+                             "sentence and the neighbouring ones) or write to that model's provider.")
+    else:
+        who = f"{engine['model']} ({engine['provider']})"
+        cls, title = (("on", f"{who} answers; local Gemma takes over when it is unreachable.") if engine["online"] else
+                      ("down", f"{who} is selected, but {engine['note']}: local Gemma answers."))
+    return cls, title + (" (Fixed by BRIDGE_ENGINE.)" if engine.get("forced") else "")
+
+
 def engine_chip(engine: dict | None) -> str:
     """Model menu showing which model answers: local Gemma or an online model (card.js saves a change
     and reloads). Dot: grey = local, green = online model answers, amber = online model selected but
     local Gemma answers (no key, offline, rate-limited, ...)."""
     if not engine:
         return ""
-    via = ""
-    if engine["setting"] == "online":
-        who = f"{engine['model']} ({engine['provider']})"
-        if engine["online"]:
-            cls = "on"
-            title = f"{who} answers; local Gemma takes over when it is unreachable."
-        else:
-            cls = "down"
-            title = f"{who} is selected, but {engine['note']}: local Gemma answers."
-            via = '<span class="via">→ Gemma</span>'
-    else:
-        cls = "off"
-        title = ("Gemma on this Mac answers. Picking an online model sends what you look up (with its "
-                 "sentence and the neighbouring ones) or write to that model's provider.")
-    if engine.get("forced"):
-        title += " (Fixed by BRIDGE_ENGINE.)"
+    cls, title = engine_state(engine)
+    via = '<span class="via">→ Gemma</span>' if cls == "down" else ""
     dis = " disabled" if engine.get("forced") else ""
     opts = "".join(
         f'<optgroup label="{_e(g["label"])}">' + "".join(
@@ -233,30 +231,6 @@ def translate_page(text: str, params: dict, cached: str | None, ev: PassageEvide
             f'<details class="source" open><summary>Spanish</summary><p>{_e(text)}</p></details>'
             f'{_expressions_html(ev.phrases, False)}{_notes_html(ev.notes, params.get("book", ""))}'
             f'<script src="/static/card.js?v={_STATIC_VER}"></script></body></html>')
-
-
-def write_page(params: dict, engine: dict | None = None) -> str:
-    """Writing help: a Spanish draft + the intended meaning -> corrections and the Mexican way to say it."""
-    choices = (("", "Same as I wrote"), ("tu", "tú · friend"), ("usted", "usted · respectful"))
-    radios = "".join(f'<label><input type="radio" name="address" value="{v}"{"" if v else " checked"}>'
-                     f'<span>{t}</span></label>' for v, t in choices)
-    return (_head("Say it in Mexican Spanish") + _body("write", params) +
-            '<header><span class="term">Say it in Mexican Spanish</span>'
-            '<a class="src" href="/">Settings</a></header>'
-            '<form id="write" autocomplete="off">'
-            '<label class="label" for="draft">Your sentence in Spanish</label>'
-            '<textarea id="draft" lang="es-MX" spellcheck="true" rows="2" maxlength="1200" autofocus '
-            'placeholder="Quiero preguntar si…"></textarea>'
-            '<label class="label" for="meaning">What you are trying to say, and to whom</label>'
-            '<textarea id="meaning" lang="en" rows="2" maxlength="800" '
-            'placeholder="In English. For example: I want to ask my teacher if…"></textarea>'
-            f'<fieldset class="address"><legend class="label">Talk to them as</legend>{radios}</fieldset>'
-            f'<div class="actions"><button id="go" class="primary" type="submit">Check it</button>'
-            f'{engine_chip(engine)}<span id="meta" class="meta"></span></div>'
-            '</form>'
-            '<section id="review" class="review" aria-live="polite" hidden></section>'
-            f'<script src="/static/card.js?v={_STATIC_VER}"></script>'
-            f'<script src="/static/write.js?v={_STATIC_VER}"></script></body></html>')
 
 
 def status_page(info: dict, sp: dict) -> str:

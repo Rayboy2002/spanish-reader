@@ -1,7 +1,9 @@
 "use strict";
 /* Lookup card + translation pane: streams SSE from the bridge and renders it.
-   Also loaded by the /write page (write.js), which uses window.Bridge and the model menu. */
+   Also loaded by LUTE's Write page (write.js), which uses window.Bridge and the model menu. */
 (() => {
+  const BASE = (window.__SPANISH_BRIDGE__ || "").replace(/\/$/, "");   // set on LUTE pages; "" on the bridge's own
+  const url = (path) => BASE + path;
   const $ = (s) => document.querySelector(s);
   const ESC = { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" };
   const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ESC[c]);
@@ -62,8 +64,8 @@
   }
 
   // Reads a server-sent event stream and calls onEvent(name, data); an "error" event throws.
-  async function sse(url, opts, onEvent) {
-    const res = await fetch(url, { cache: "no-store", ...opts });
+  async function sse(path, opts, onEvent) {
+    const res = await fetch(url(path), { cache: "no-store", ...opts });
     if (!res.ok || !res.body) throw new Error(`HTTP ${res.status}`);
     const reader = res.body.getReader();
     const dec = new TextDecoder();
@@ -175,13 +177,13 @@
   }
 
   // ---- model menu (local Gemma or an online model); the card reloads with the new model
-  const engineSel = $("#engine-sel");
-  if (engineSel) {
+  function setupModelMenu() {
+    const engineSel = $("#engine-sel");
     engineSel.addEventListener("change", async () => {
       const v = engineSel.value;
       engineSel.disabled = true;
       try {
-        const res = await fetch("/api/settings", {
+        const res = await fetch(url("/api/settings"), {
           method: "POST", headers: { "Content-Type": "application/json" },
           body: JSON.stringify(v === "local" ? { engine: "local" } : { engine: "online", model: v }),
         });
@@ -189,14 +191,15 @@
         location.reload();
       } catch (e) {
         engineSel.disabled = false;
-        $("#engine").title = `Could not switch: ${e.message || e}`;
+        ($("#engine") || engineSel).title = `Could not switch: ${e.message || e}`;
       }
     });
   }
+  if ($("#engine")) setupModelMenu();
 
   // ---- translation pane
   const tr = $("#translation");
   if (tr && tr.dataset.stream) stream(tr.dataset.stream, tr, renderPlain);
 
-  window.Bridge = { $, esc, sse, showMeta };
+  window.Bridge = { $, esc, sse, showMeta, setupModelMenu, url };
 })();

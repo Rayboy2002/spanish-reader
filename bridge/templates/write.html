@@ -1,0 +1,63 @@
+{# The Write page: a LUTE page (menu, theme and form table come from LUTE's base.html and styles.css).
+   Served by lute_launcher.py; write.js talks to the bridge, which does the checking. #}
+{% extends 'base.html' %}
+
+{% block title %}Write{% endblock %}
+{% block header %}Write{% endblock %}
+
+{% block preloadassets %}
+<link rel="stylesheet" type="text/css" href="/bridge-ext/write.css?v={{ version }}" />
+{% endblock %}
+
+{% block body %}
+
+<form id="write" autocomplete="off">
+  <table class="writetable">
+  <tbody>
+
+    <tr>
+      <td><label for="draft">Your sentence in Spanish</label></td>
+      <td><textarea id="draft" lang="es-MX" spellcheck="true" rows="3" maxlength="1200" autofocus></textarea></td>
+    </tr>
+
+    <tr>
+      <td><label for="meaning">What you want to say</label><br />
+        <span class="formfieldcomment">in English, and to whom: I want to ask my teacher if&hellip;</span>
+      </td>
+      <td><textarea id="meaning" lang="en" rows="3" maxlength="800"></textarea></td>
+    </tr>
+
+    <tr>
+      <td><label for="address">Talk to them as</label></td>
+      <td>
+        <select id="address">
+          <option value="">Same as I wrote</option>
+          <option value="tu">tú (friend)</option>
+          <option value="usted">usted (respectful)</option>
+        </select>
+      </td>
+    </tr>
+
+    <tr>
+      <td><label for="engine-sel">AI model</label></td>
+      <td>
+        <select id="engine-sel" disabled><option>&hellip;</option></select>
+        <a href="{{ bridge }}/" target="_blank">Model settings</a>
+        <div id="engine-note" class="formfieldcomment"></div>
+      </td>
+    </tr>
+
+  </tbody>
+  </table>
+
+  <button id="go" type="submit" title="Shortcut: Enter (Shift+Enter for a new line)" class="btn btn-primary">Check</button>
+  <span id="meta" class="formfieldcomment"></span>
+</form>
+
+<div id="review" aria-live="polite" hidden></div>
+
+<script type="text/javascript">window.__SPANISH_BRIDGE__ = {{ bridge | tojson }};</script>
+<script type="text/javascript" src="/bridge-ext/card.js?v={{ version }}" charset="utf-8"></script>
+<script type="text/javascript" src="/bridge-ext/write.js?v={{ version }}" charset="utf-8"></script>
+
+{% endblock %}
